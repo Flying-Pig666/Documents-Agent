@@ -1,4 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
+import type { ReactNode } from 'react';
 
 import type { ExecutionEvent, TaskDetail, TaskStatus } from '../../lib/api/types';
 import { TASK_EVENT_QUERY_KEYS } from '../../lib/sse/taskEvents';
@@ -14,13 +15,22 @@ const DOCK_DISABLED_STATUSES = new Set<TaskStatus>([
 export interface ConversationPanelProps {
   taskId: string;
   detail: TaskDetail;
+  /**
+   * 底部固定输入区。默认使用 T23 的 InstructionDock；
+   * 接入 T42/T44 的基准选择后，由调用方传入 TurnComposer。
+   */
+  dock?: ReactNode;
 }
 
 /**
  * 中栏对话与最小执行时间线（T23）。
  * 消息来自 REST 轮次 + T16 已缓存的 SSE 事件；完整 DAG 交互由 T65/T66 扩展。
  */
-export function ConversationPanel({ taskId, detail }: ConversationPanelProps) {
+export function ConversationPanel({
+  taskId,
+  detail,
+  dock,
+}: ConversationPanelProps) {
   const eventsQuery = useQuery<ExecutionEvent[]>({
     queryKey: TASK_EVENT_QUERY_KEYS.timeline(taskId),
     queryFn: () => Promise.resolve<ExecutionEvent[]>([]),
@@ -111,10 +121,12 @@ export function ConversationPanel({ taskId, detail }: ConversationPanelProps) {
       </div>
 
       <footer className="conversation__dock">
-        <InstructionDock
-          taskId={taskId}
-          disabled={DOCK_DISABLED_STATUSES.has(detail.status)}
-        />
+        {dock ?? (
+          <InstructionDock
+            taskId={taskId}
+            disabled={DOCK_DISABLED_STATUSES.has(detail.status)}
+          />
+        )}
       </footer>
     </div>
   );

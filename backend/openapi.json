@@ -1585,6 +1585,702 @@
         "title": "PlanCreatedEventData",
         "type": "object"
       },
+      "PreviewColumnStatistics": {
+        "additionalProperties": false,
+        "properties": {
+          "average": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Average"
+          },
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "max": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max"
+          },
+          "min": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Min"
+          },
+          "missing_count": {
+            "minimum": 0.0,
+            "title": "Missing Count",
+            "type": "integer"
+          },
+          "non_empty_count": {
+            "minimum": 0.0,
+            "title": "Non Empty Count",
+            "type": "integer"
+          },
+          "numeric_count": {
+            "minimum": 0.0,
+            "title": "Numeric Count",
+            "type": "integer"
+          },
+          "sum": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sum"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "type": {
+            "enum": [
+              "text",
+              "number",
+              "date",
+              "boolean",
+              "empty"
+            ],
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "title",
+          "type",
+          "non_empty_count",
+          "missing_count",
+          "numeric_count"
+        ],
+        "title": "PreviewColumnStatistics",
+        "type": "object"
+      },
+      "PreviewConversionNote": {
+        "additionalProperties": false,
+        "properties": {
+          "fidelity": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fidelity"
+          },
+          "losses": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Losses",
+            "type": "array"
+          },
+          "source_format": {
+            "title": "Source Format",
+            "type": "string"
+          },
+          "target_format": {
+            "title": "Target Format",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source_format",
+          "target_format"
+        ],
+        "title": "PreviewConversionNote",
+        "type": "object"
+      },
+      "PreviewImageMeta": {
+        "additionalProperties": false,
+        "properties": {
+          "color_mode": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Color Mode"
+          },
+          "has_alpha": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Has Alpha"
+          },
+          "large_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Large Url"
+          },
+          "logical_height": {
+            "minimum": 1.0,
+            "title": "Logical Height",
+            "type": "integer"
+          },
+          "logical_width": {
+            "minimum": 1.0,
+            "title": "Logical Width",
+            "type": "integer"
+          },
+          "ocr_regions": {
+            "items": {
+              "$ref": "#/components/schemas/PreviewOcrRegion"
+            },
+            "title": "Ocr Regions",
+            "type": "array"
+          },
+          "orientation": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Orientation"
+          },
+          "source_height": {
+            "anyOf": [
+              {
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Height"
+          },
+          "source_width": {
+            "anyOf": [
+              {
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Width"
+          },
+          "thumbnail_url": {
+            "title": "Thumbnail Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "thumbnail_url",
+          "logical_width",
+          "logical_height"
+        ],
+        "title": "PreviewImageMeta",
+        "type": "object"
+      },
+      "PreviewManifest": {
+        "additionalProperties": false,
+        "properties": {
+          "artifact_id": {
+            "format": "uuid",
+            "title": "Artifact Id",
+            "type": "string"
+          },
+          "content_sha256": {
+            "title": "Content Sha256",
+            "type": "string"
+          },
+          "conversion": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PreviewConversionNote"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "image": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PreviewImageMeta"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "kind": {
+            "enum": [
+              "pages",
+              "table",
+              "text",
+              "image"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "page_count": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Page Count"
+          },
+          "pages": {
+            "items": {
+              "$ref": "#/components/schemas/PreviewPageEntry"
+            },
+            "title": "Pages",
+            "type": "array"
+          },
+          "sheets": {
+            "items": {
+              "$ref": "#/components/schemas/PreviewSheetSummary"
+            },
+            "title": "Sheets",
+            "type": "array"
+          },
+          "table": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PreviewTablePage"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "text_blocks": {
+            "items": {
+              "$ref": "#/components/schemas/PreviewTextBlock"
+            },
+            "title": "Text Blocks",
+            "type": "array"
+          },
+          "warnings": {
+            "items": {
+              "$ref": "#/components/schemas/PreviewWarning"
+            },
+            "title": "Warnings",
+            "type": "array"
+          }
+        },
+        "required": [
+          "artifact_id",
+          "kind",
+          "content_sha256"
+        ],
+        "title": "PreviewManifest",
+        "type": "object"
+      },
+      "PreviewOcrRegion": {
+        "additionalProperties": false,
+        "properties": {
+          "confidence": {
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Confidence",
+            "type": "number"
+          },
+          "height": {
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Height",
+            "type": "number"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          },
+          "width": {
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Width",
+            "type": "number"
+          },
+          "x": {
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "X",
+            "type": "number"
+          },
+          "y": {
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Y",
+            "type": "number"
+          }
+        },
+        "required": [
+          "text",
+          "confidence",
+          "x",
+          "y",
+          "width",
+          "height"
+        ],
+        "title": "PreviewOcrRegion",
+        "type": "object"
+      },
+      "PreviewPageEntry": {
+        "additionalProperties": false,
+        "properties": {
+          "height": {
+            "anyOf": [
+              {
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Height"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "page": {
+            "minimum": 1.0,
+            "title": "Page",
+            "type": "integer"
+          },
+          "thumbnail_url": {
+            "title": "Thumbnail Url",
+            "type": "string"
+          },
+          "width": {
+            "anyOf": [
+              {
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Width"
+          }
+        },
+        "required": [
+          "page",
+          "label",
+          "thumbnail_url"
+        ],
+        "title": "PreviewPageEntry",
+        "type": "object"
+      },
+      "PreviewSheetSummary": {
+        "additionalProperties": false,
+        "properties": {
+          "column_count": {
+            "minimum": 0.0,
+            "title": "Column Count",
+            "type": "integer"
+          },
+          "index": {
+            "minimum": 0.0,
+            "title": "Index",
+            "type": "integer"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "row_count": {
+            "minimum": 0.0,
+            "title": "Row Count",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "name",
+          "index",
+          "row_count",
+          "column_count"
+        ],
+        "title": "PreviewSheetSummary",
+        "type": "object"
+      },
+      "PreviewTableColumn": {
+        "additionalProperties": false,
+        "properties": {
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "type": {
+            "enum": [
+              "text",
+              "number",
+              "date",
+              "boolean",
+              "empty"
+            ],
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "title",
+          "type"
+        ],
+        "title": "PreviewTableColumn",
+        "type": "object"
+      },
+      "PreviewTablePage": {
+        "additionalProperties": false,
+        "properties": {
+          "columns": {
+            "items": {
+              "$ref": "#/components/schemas/PreviewTableColumn"
+            },
+            "title": "Columns",
+            "type": "array"
+          },
+          "header_truncated": {
+            "default": false,
+            "title": "Header Truncated",
+            "type": "boolean"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor"
+          },
+          "page": {
+            "minimum": 1.0,
+            "title": "Page",
+            "type": "integer"
+          },
+          "page_size": {
+            "minimum": 1.0,
+            "title": "Page Size",
+            "type": "integer"
+          },
+          "rows": {
+            "items": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "title": "Rows",
+            "type": "array"
+          },
+          "sheet_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sheet Name"
+          },
+          "statistics": {
+            "$ref": "#/components/schemas/PreviewTableStatistics"
+          },
+          "total_rows": {
+            "minimum": 0.0,
+            "title": "Total Rows",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "columns",
+          "rows",
+          "page",
+          "page_size",
+          "total_rows",
+          "statistics"
+        ],
+        "title": "PreviewTablePage",
+        "type": "object"
+      },
+      "PreviewTableStatistics": {
+        "additionalProperties": false,
+        "properties": {
+          "column_count": {
+            "minimum": 0.0,
+            "title": "Column Count",
+            "type": "integer"
+          },
+          "columns": {
+            "items": {
+              "$ref": "#/components/schemas/PreviewColumnStatistics"
+            },
+            "title": "Columns",
+            "type": "array"
+          },
+          "empty_cell_count": {
+            "minimum": 0.0,
+            "title": "Empty Cell Count",
+            "type": "integer"
+          },
+          "filled_cell_count": {
+            "minimum": 0.0,
+            "title": "Filled Cell Count",
+            "type": "integer"
+          },
+          "numeric_cell_count": {
+            "minimum": 0.0,
+            "title": "Numeric Cell Count",
+            "type": "integer"
+          },
+          "row_count": {
+            "minimum": 0.0,
+            "title": "Row Count",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "row_count",
+          "column_count",
+          "filled_cell_count",
+          "empty_cell_count",
+          "numeric_cell_count"
+        ],
+        "title": "PreviewTableStatistics",
+        "type": "object"
+      },
+      "PreviewTextBlock": {
+        "additionalProperties": false,
+        "properties": {
+          "block_id": {
+            "title": "Block Id",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "heading",
+              "paragraph",
+              "list_item",
+              "code",
+              "quote",
+              "divider"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "level": {
+            "anyOf": [
+              {
+                "maximum": 6.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Level"
+          },
+          "source_line": {
+            "minimum": 1.0,
+            "title": "Source Line",
+            "type": "integer"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "block_id",
+          "kind",
+          "text",
+          "source_line"
+        ],
+        "title": "PreviewTextBlock",
+        "type": "object"
+      },
+      "PreviewWarning": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          },
+          "severity": {
+            "enum": [
+              "info",
+              "warning",
+              "error"
+            ],
+            "title": "Severity",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "message",
+          "severity"
+        ],
+        "title": "PreviewWarning",
+        "type": "object"
+      },
       "ResultGroupSummary": {
         "additionalProperties": false,
         "properties": {
@@ -2900,6 +3596,137 @@
         "summary": "Download Artifact",
         "tags": [
           "delivery"
+        ]
+      }
+    },
+    "/api/v1/artifacts/{artifact_id}/preview": {
+      "get": {
+        "operationId": "get_preview_api_v1_artifacts__artifact_id__preview_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "artifact_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Artifact Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PreviewManifest"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Preview",
+        "tags": [
+          "preview"
+        ]
+      }
+    },
+    "/api/v1/artifacts/{artifact_id}/preview/pages/{page}": {
+      "get": {
+        "operationId": "get_preview_page_api_v1_artifacts__artifact_id__preview_pages__page__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "artifact_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Artifact Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "page",
+            "required": true,
+            "schema": {
+              "minimum": 1,
+              "title": "Page",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "sheet",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 255,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Sheet"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PreviewTablePage"
+                }
+              },
+              "image/jpeg": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              },
+              "image/png": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              },
+              "image/webp": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Preview table page JSON or image bytes."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Preview Page",
+        "tags": [
+          "preview"
         ]
       }
     },

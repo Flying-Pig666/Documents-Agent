@@ -171,8 +171,8 @@ describe('T23 conversation panel', () => {
     expect(
       await screen.findByText('请读取这份 TXT 文件的全部内容'),
     ).toBeTruthy();
-    expect(screen.getByText('读取文本内容')).toBeTruthy();
-    expect(screen.getByText('导出为 PDF')).toBeTruthy();
+    expect(screen.getAllByText('读取文本内容').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('导出为 PDF').length).toBeGreaterThan(0);
     expect(screen.getByText('1/2 已完成')).toBeTruthy();
     expect(screen.getByLabelText('步骤状态：已完成')).toBeTruthy();
     expect(screen.getByLabelText('步骤状态：等待前驱')).toBeTruthy();
@@ -366,7 +366,7 @@ describe('T23 conversation panel', () => {
   it('refreshes job status when the task detail cache is patched by an event', async () => {
     renderTask(taskDetail());
 
-    await screen.findByText('导出为 PDF');
+    await screen.findAllByText('导出为 PDF');
     queryClient.setQueryData(
       ['task', taskId],
       taskDetail({

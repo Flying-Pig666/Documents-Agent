@@ -30,6 +30,9 @@ import {
   type WorkspaceView,
 } from './app/shellStore';
 import { appTheme } from './app/theme';
+import { TurnComposer } from './features/baselines/TurnComposer';
+import { listBaselineCandidates } from './features/baselines/baselines';
+import { ResultsPanel } from './features/results/ResultsPanel';
 import { TaskSidebar } from './features/tasks/TaskSidebar';
 import { TaskStatusLabel } from './features/tasks/taskStatus';
 import { ConversationPanel } from './features/conversation/ConversationPanel';
@@ -160,14 +163,21 @@ function WorkspacePage({ taskId }: { taskId?: string }) {
                 }
               />
             ) : null}
-
             {!taskId && activeView === 'conversation' ? (
               <FileDock onItemsChange={uploadItemsChanged} />
             ) : null}
 
             {taskId && activeView === 'conversation' ? (
               taskQuery.data ? (
-                <ConversationPanel taskId={taskId} detail={taskQuery.data} />
+                <ConversationPanel
+                  taskId={taskId}
+                  detail={taskQuery.data}
+                  dock={
+                    listBaselineCandidates(taskQuery.data).length > 0 ? (
+                      <TurnComposer task={taskQuery.data} />
+                    ) : undefined
+                  }
+                />
               ) : taskQuery.isError ? null : (
                 <div className="conversation-loading">
                   <Skeleton active paragraph={{ rows: 6 }} />
@@ -191,8 +201,8 @@ function WorkspacePage({ taskId }: { taskId?: string }) {
             {activeView === 'results' ? (
               <div className="panel-placeholder">
                 <div>
-                  <strong>{VIEW_CONTENT.results.emptyTitle}</strong>
-                  <span>{VIEW_CONTENT.results.emptyDescription}</span>
+                  <strong>{content.emptyTitle}</strong>
+                  <span>{content.emptyDescription}</span>
                 </div>
               </div>
             ) : null}
@@ -200,19 +210,7 @@ function WorkspacePage({ taskId }: { taskId?: string }) {
         </>
       }
       right={
-        <>
-          <div className="panel-header">
-            <h2 className="panel-title">结果与验证</h2>
-          </div>
-          <div className="panel-content">
-            <div className="panel-placeholder">
-              <div>
-                <strong>暂无可发布产物</strong>
-                <span>验证通过并发布的结果会显示在这里。</span>
-              </div>
-            </div>
-          </div>
-        </>
+        <ResultsPanel taskId={taskId} />
       }
     />
   );

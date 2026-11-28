@@ -41,6 +41,11 @@ export type TaskDetail = Schemas['TaskDetail'];
 export type ErrorResponse = Schemas['ErrorResponse'];
 export type EventPreview = Schemas['EventPreview'];
 export type TaskListPage = Schemas['CursorPage_TaskSummary_'];
+export type BaseRef = Schemas['BaseRef'];
+export type ArtifactSummary = Schemas['ArtifactSummary'];
+export type UploadedFileSummary = Schemas['UploadedFileSummary'];
+export type ResultGroupSummary = Schemas['ResultGroupSummary'];
+export type TurnSummary = Schemas['TurnSummary'];
 
 /** 前端分页容器：保持与后端 CursorPage 形状一致 */
 export interface CursorPage<T> {

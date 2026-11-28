@@ -1,6 +1,9 @@
 """Execution port between the Worker loop and the document tool layer.
 
-T19 delivers the serial scheduling skeleton only: a single Worker claims a task,
+The port carries the ``job_attempts`` identity so an executor can attach tool
+invocations and validation results to the exact attempt it ran under.
+
+T19 delivered the serial scheduling skeleton only: a single Worker claims a task,
 plans it and dispatches ready jobs in deterministic order. The document tools
 themselves belong to T21/T58/T59, so execution is expressed as a protocol that
 those tasks implement without touching the lease or scheduling code.
@@ -33,6 +36,8 @@ class JobExecutionRequest:
     artifact_slot: str | None
     target_format: str | None
     execution_spec: dict[str, object]
+    attempt_id: str = ""
+    attempt_no: int = 1
     frozen_inputs: tuple[tuple[str, str, str, str], ...] = ()
 
 
