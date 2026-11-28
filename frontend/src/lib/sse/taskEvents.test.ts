@@ -85,6 +85,15 @@ const finishedEvent: ExecutionEvent = {
   data: { task_status: 'succeeded' },
 };
 
+const clarificationEvent: ExecutionEvent = {
+  ...baseEvent(2),
+  type: 'clarification.required',
+  data: {
+    clarification_id: '66666666-6666-6666-6666-666666666666',
+    question: '要修改哪一部分？',
+  },
+};
+
 describe('TaskEventController', () => {
   it('updates task caches and appends each unique event once', async () => {
     const queryClient = new QueryClient();
@@ -164,11 +173,13 @@ describe('TaskEventController', () => {
     expect(invalidateSpy).toHaveBeenCalledWith(
       expect.objectContaining({
         queryKey: TASK_EVENT_QUERY_KEYS.artifacts(taskId),
+        refetchType: 'active',
       }),
     );
     expect(invalidateSpy).toHaveBeenCalledWith(
       expect.objectContaining({
         queryKey: TASK_EVENT_QUERY_KEYS.previews(taskId),
+        refetchType: 'active',
       }),
     );
   });
@@ -244,11 +255,13 @@ describe('TaskEventController', () => {
     expect(invalidateSpy).toHaveBeenCalledWith(
       expect.objectContaining({
         queryKey: TASK_EVENT_QUERY_KEYS.artifacts(taskId),
+        refetchType: 'active',
       }),
     );
     expect(invalidateSpy).toHaveBeenCalledWith(
       expect.objectContaining({
         queryKey: TASK_EVENT_QUERY_KEYS.previews(taskId),
+        refetchType: 'active',
       }),
     );
   });
@@ -288,5 +301,32 @@ describe('TaskEventController', () => {
       pages: { items: TaskSummary[] }[];
     }>(TASK_EVENT_QUERY_KEYS.list);
     expect(list?.pages[0]?.items[0]?.status).toBe('succeeded');
+  });
+
+  it('does not overwrite a newer event with an older recovery response', async () => {
+    const queryClient = new QueryClient();
+    let resolveRecovery!: (detail: TaskDetail) => void;
+    const pendingRecovery = new Promise<TaskDetail>((resolve) => {
+      resolveRecovery = resolve;
+    });
+    const loadTaskDetail = vi.fn().mockReturnValue(pendingRecovery);
+    queryClient.setQueryData(
+      TASK_EVENT_QUERY_KEYS.detail(taskId),
+      taskDetail('queued'),
+    );
+    const controller = new TaskEventController(queryClient, taskId, {
+      loadTaskDetail,
+    });
+
+    const recovery = controller.rewindAndRecover();
+    await controller.consume(clarificationEvent);
+    resolveRecovery(taskDetail('running'));
+    await recovery;
+
+    expect(
+      queryClient.getQueryData<TaskDetail>(
+        TASK_EVENT_QUERY_KEYS.detail(taskId),
+      )?.status,
+    ).toBe('awaiting_clarification');
   });
 });

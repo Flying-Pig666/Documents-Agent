@@ -82,6 +82,7 @@ class FakeEventSource {
 
 afterEach(() => {
   FakeEventSource.instances = [];
+  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
@@ -241,6 +242,81 @@ describe('useTaskEvents', () => {
         ),
       ).toHaveLength(1);
     });
+
+    act(() => {
+      third.readyState = FakeEventSource.CLOSED;
+      third.onerror?.(new Event('error'));
+    });
+    await waitFor(() => {
+      expect(FakeEventSource.instances).toHaveLength(4);
+    });
+    expect(FakeEventSource.instances[3]?.url).toContain(
+      'after_event_id=1',
+    );
+
+    unmount();
+  });
+
+  it('retries failed detail recovery with a bounded backoff', async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal(
+      'EventSource',
+      FakeEventSource as unknown as typeof EventSource,
+    );
+    const queryClient = new QueryClient();
+    vi.spyOn(queryClient, 'cancelQueries').mockResolvedValue();
+    vi.spyOn(queryClient, 'invalidateQueries').mockResolvedValue();
+    queryClient.setQueryData(
+      TASK_EVENT_QUERY_KEYS.detail(taskId),
+      taskDetail(),
+    );
+    const fetchMock = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({ ...taskDetail(), status: 'succeeded' }),
+          {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          },
+        ),
+      );
+    vi.stubGlobal('fetch', fetchMock);
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={queryClient}>
+        {children}
+      </QueryClientProvider>
+    );
+
+    const { result, unmount } = renderHook(
+      () => useTaskEvents(taskId),
+      { wrapper },
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+    const source = FakeEventSource.instances[0]!;
+    act(() => {
+      source.emit('task.finished', {
+        ...startedEvent,
+        type: 'task.finished',
+        data: { task_status: 'succeeded' },
+      });
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.runAllTicks();
+    });
+    expect(fetchMock).toHaveBeenCalled();
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(250);
+      await vi.runAllTicks();
+    });
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(result.current).toBe('live');
 
     unmount();
   });

@@ -103,11 +103,15 @@ function mergeTimelineEvent(
 }
 
 function isOlderThan(event: ExecutionEvent, timestamp: string): boolean {
-  const eventTime = Date.parse(event.timestamp);
-  const cachedTime = Date.parse(timestamp);
-  return Number.isFinite(eventTime)
-    && Number.isFinite(cachedTime)
-    && eventTime < cachedTime;
+  return isTimestampOlder(event.timestamp, timestamp);
+}
+
+function isTimestampOlder(candidate: string, current: string): boolean {
+  const candidateTime = Date.parse(candidate);
+  const currentTime = Date.parse(current);
+  return Number.isFinite(candidateTime)
+    && Number.isFinite(currentTime)
+    && candidateTime < currentTime;
 }
 
 export class TaskEventController {
@@ -132,6 +136,10 @@ export class TaskEventController {
     await this.restoreTaskDetail();
   }
 
+  async recoverTaskDetail(): Promise<void> {
+    await this.restoreTaskDetail();
+  }
+
   async consume(event: ExecutionEvent): Promise<TaskEventConsumption> {
     if (event.task_id !== this.taskId) return 'foreign-task';
 
@@ -147,6 +155,7 @@ export class TaskEventController {
       return disposition;
     }
 
+    this.recoveryGeneration += 1;
     this.updateTimeline(event);
     this.updateTaskCaches(event);
 
@@ -223,11 +232,11 @@ export class TaskEventController {
       }),
       this.queryClient.invalidateQueries({
         queryKey: TASK_EVENT_QUERY_KEYS.artifacts(this.taskId),
-        refetchType: 'none',
+        refetchType: 'active',
       }),
       this.queryClient.invalidateQueries({
         queryKey: TASK_EVENT_QUERY_KEYS.previews(this.taskId),
-        refetchType: 'none',
+        refetchType: 'active',
       }),
     ]);
 
@@ -242,6 +251,12 @@ export class TaskEventController {
     });
     const detail = await this.loadTaskDetail(this.taskId);
     if (generation !== this.recoveryGeneration) return;
+    const current = this.queryClient.getQueryData<TaskDetail>(
+      TASK_EVENT_QUERY_KEYS.detail(this.taskId),
+    );
+    if (current && isTimestampOlder(detail.updated_at, current.updated_at)) {
+      return;
+    }
     this.queryClient.setQueryData(
       TASK_EVENT_QUERY_KEYS.detail(this.taskId),
       detail,

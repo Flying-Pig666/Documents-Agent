@@ -38,7 +38,10 @@ export class EventCursor {
 
   inspect(event: ExecutionEvent): EventDisposition {
     if (event.type === 'heartbeat') return 'heartbeat';
-    if (this.seen.has(event.seq)) return 'duplicate';
+    if (this.seen.has(event.seq)) {
+      this.last = Math.max(this.last, event.seq);
+      return 'duplicate';
+    }
 
     this.seen.add(event.seq);
     if (event.seq <= this.last) return 'out-of-order';

@@ -41,4 +41,13 @@ describe('EventCursor', () => {
     expect(cursor.inspect(heartbeat)).toBe('heartbeat');
     expect(cursor.value).toBe(7);
   });
+
+  it('advances the high-water mark when replaying seen ids after a rewind', () => {
+    const cursor = new EventCursor();
+
+    expect(cursor.inspect(queuedEvent(5))).toBe('accepted');
+    cursor.rewind();
+    expect(cursor.inspect(queuedEvent(5))).toBe('duplicate');
+    expect(cursor.value).toBe(5);
+  });
 });
