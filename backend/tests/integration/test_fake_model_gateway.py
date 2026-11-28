@@ -206,6 +206,33 @@ async def test_worker_driver_records_failed_gateway_call() -> None:
     assert driver.calls[0].error_code == "MODEL_RATE_LIMITED"
 
 
+class TextOutput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    value: str
+
+
+@pytest.mark.asyncio
+async def test_fake_gateway_supports_input_keyed_responses() -> None:
+    gateway = FakeModelGateway(
+        responses={ModelOperation.UNDERSTAND: {"value": "default"}}
+    )
+
+    first = await gateway.understand({"instruction": "相同输入"}, TextOutput)
+    input_sha256 = gateway.calls[0].input_sha256
+    gateway.set_response_for_input(
+        ModelOperation.UNDERSTAND,
+        input_sha256,
+        {"value": "special"},
+    )
+    second = await gateway.understand({"instruction": "相同输入"}, TextOutput)
+    gateway.clear_calls()
+
+    assert first.value == "default"
+    assert second.value == "special"
+    assert gateway.calls == []
+
+
 @pytest.mark.asyncio
 async def test_fixed_clock_advances_deterministically() -> None:
     clock = FixedClock(

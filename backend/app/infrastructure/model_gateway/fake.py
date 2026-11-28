@@ -56,6 +56,10 @@ class FakeModelGateway:
     ) -> None:
         self._static_responses: dict[ModelOperation, StructuredPayload] = {}
         self._response_queues: dict[ModelOperation, list[StructuredPayload]] = {}
+        self._responses_by_input: dict[
+            tuple[ModelOperation, str],
+            StructuredPayload,
+        ] = {}
         self.calls: list[FakeModelCall] = []
         for operation, value in (responses or {}).items():
             self._set_response_value(operation, value)
@@ -87,11 +91,27 @@ class FakeModelGateway:
         self._response_queues.setdefault(operation, []).append(payload)
         self._static_responses.pop(operation, None)
 
-    def _take_payload(self, operation: ModelOperation) -> StructuredPayload:
-        queue = self._response_queues.get(operation)
+    def set_response_for_input(
+        self,
+        operation: ModelOperation,
+        input_sha256: str,
+        payload: StructuredPayload,
+    ) -> None:
+        self._responses_by_input[(operation, input_sha256)] = payload
+
+    def clear_calls(self) -> None:
+        self.calls.clear()
+
+    def _take_payload(self, call: FakeModelCall) -> StructuredPayload:
+        keyed = self._responses_by_input.get(
+            (call.operation, call.input_sha256),
+        )
+        if keyed is not None:
+            return keyed
+        queue = self._response_queues.get(call.operation)
         if queue:
             return queue.pop(0)
-        payload = self._static_responses.get(operation)
+        payload = self._static_responses.get(call.operation)
         if payload is None:
             raise ModelGatewayError(ModelErrorCode.MODEL_RESPONSE_UNAVAILABLE)
         return payload
@@ -102,7 +122,7 @@ class FakeModelGateway:
         schema: type[SchemaT],
     ) -> SchemaT:
         self.calls.append(call)
-        payload = self._take_payload(call.operation)
+        payload = self._take_payload(call)
         try:
             return schema.model_validate(payload)
         except ValidationError as exc:

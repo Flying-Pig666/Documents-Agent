@@ -8,14 +8,30 @@ from app.infrastructure.model_gateway.faults import (
     ModelFault,
 )
 from app.infrastructure.model_gateway.gateway import ModelGateway, ModelOperation
+from app.infrastructure.model_gateway.openai_compat import (
+    HttpxProviderTransport,
+    ModelConfigurationError,
+    ModelUsage,
+    OpenAICompatConfig,
+    OpenAICompatGateway,
+    ProviderResponse,
+    ProviderTransport,
+)
 
 __all__ = [
     "FakeModelGateway",
     "FakeModelCall",
     "FaultInjectingModelGateway",
+    "HttpxProviderTransport",
+    "ModelConfigurationError",
     "ModelErrorCode",
     "ModelFault",
     "ModelGateway",
     "ModelGatewayError",
     "ModelOperation",
+    "ModelUsage",
+    "OpenAICompatConfig",
+    "OpenAICompatGateway",
+    "ProviderResponse",
+    "ProviderTransport",
 ]
