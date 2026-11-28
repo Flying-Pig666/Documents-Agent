@@ -29,6 +29,8 @@ def _job(
     job_type: JobType = JobType.CONVERT,
     tool: str = "document.convert",
     source_format: str = "docx",
+    target_format: str = "pdf",
+    output_format: str | None = None,
     artifact_ref: str | None = None,
     upload_ref: str = "file-1",
 ) -> PlanJob:
@@ -58,11 +60,19 @@ def _job(
         input_refs=inputs,
         depends_on=list(depends_on),
         output=(
-            PlanOutput(format=SupportedFormat.PDF, artifact_slot=slot) if slot is not None else None
+            PlanOutput(
+                format=SupportedFormat(output_format or target_format),
+                artifact_slot=slot,
+            )
+            if slot is not None
+            else None
         ),
         operation=PlanOperation(
             tool=tool,
-            arguments={"source_format": source_format, "target_format": "pdf"},
+            arguments={
+                "source_format": source_format,
+                "target_format": target_format,
+            },
             expected_effect="产出目标格式文件",
         ),
     )
@@ -79,11 +89,18 @@ def _validate(jobs: list[PlanJob], limits: PlanLimits | None = None):
 def test_linear_chain_is_valid_and_ordered() -> None:
     plan = _validate(
         [
-            _job("convert-1", slot="convert-1-output", tool="document.read"),
+            _job(
+                "convert-1",
+                slot="convert-1-output",
+                source_format="docx",
+                target_format="txt",
+            ),
             _job(
                 "convert-2",
                 depends_on=("convert-1",),
                 slot="convert-2-output",
+                source_format="txt",
+                target_format="md",
                 artifact_ref="convert-1",
             ),
         ],
@@ -154,13 +171,27 @@ def test_depth_limit_is_enforced() -> None:
 
 
 def test_depth_of_three_is_still_allowed() -> None:
-    jobs = [_job("convert-1", slot="convert-1-output", tool="document.read")]
-    for index in range(2, 5):
+    jobs = [
+        _job(
+            "convert-1",
+            slot="convert-1-output",
+            source_format="docx",
+            target_format="txt",
+        ),
+    ]
+    chain = [
+        ("txt", "md"),
+        ("md", "txt"),
+        ("txt", "md"),
+    ]
+    for index, (source, target) in enumerate(chain, start=2):
         jobs.append(
             _job(
                 f"convert-{index}",
                 depends_on=(f"convert-{index - 1}",),
                 slot=f"convert-{index}-output",
+                source_format=source,
+                target_format=target,
                 artifact_ref=f"convert-{index - 1}",
             ),
         )
@@ -280,6 +311,79 @@ def test_unregistered_conversion_pair_is_rejected() -> None:
     assert excinfo.value.details["source_format"] == "pdf"
 
 
+def test_conversion_source_must_match_predecessor_output() -> None:
+    producer = PlanJob(
+        job_id="generate-1",
+        job_type=JobType.GENERATE_FROM_SCRATCH,
+        goal="生成 DOCX",
+        operation=PlanOperation(
+            tool="document.generate",
+            arguments={},
+            expected_effect="生成 DOCX",
+        ),
+        output=PlanOutput(
+            format=SupportedFormat.DOCX,
+            artifact_slot="generate-1-output",
+        ),
+    )
+    converter = _job(
+        "convert-1",
+        depends_on=("generate-1",),
+        slot="convert-1-output",
+        source_format="txt",
+        artifact_ref="generate-1",
+    )
+    converter.output = PlanOutput(
+        format=SupportedFormat.MD,
+        artifact_slot="convert-1-output",
+    )
+
+    with pytest.raises(PlanValidationError) as excinfo:
+        _validate([producer, converter])
+
+    assert excinfo.value.code is ErrorCode.VALIDATION_FAILED
+    assert excinfo.value.details["declared_source_format"] == "txt"
+    assert excinfo.value.details["actual_source_format"] == "docx"
+
+
+def test_artifact_reference_must_be_a_declared_dependency() -> None:
+    producer = PlanJob(
+        job_id="generate-1",
+        job_type=JobType.GENERATE_FROM_SCRATCH,
+        goal="生成 DOCX",
+        operation=PlanOperation(
+            tool="document.generate",
+            arguments={},
+            expected_effect="生成 DOCX",
+        ),
+        output=PlanOutput(
+            format=SupportedFormat.DOCX,
+            artifact_slot="generate-1-output",
+        ),
+    )
+    converter = _job(
+        "convert-1",
+        slot="convert-1-output",
+        source_format="docx",
+        artifact_ref="generate-1",
+    )
+    converter.output = PlanOutput(
+        format=SupportedFormat.MD,
+        artifact_slot="convert-1-output",
+    )
+
+    with pytest.raises(PlanValidationError) as excinfo:
+        _validate([producer, converter])
+
+    assert excinfo.value.code is ErrorCode.VALIDATION_FAILED
+    problems = excinfo.value.details["problems"]
+    assert isinstance(problems, list)
+    assert {
+        "job_id": "convert-1",
+        "problem": "job_artifact_ref_must_be_declared_dependency:generate-1",
+    } in problems
+
+
 def test_duplicate_job_ids_are_rejected_by_the_plan_contract() -> None:
     with pytest.raises(ValidationError):
         JobDag(
@@ -297,12 +401,24 @@ def test_self_dependency_is_rejected_by_the_plan_contract() -> None:
 
 def test_branching_plan_executes_in_stable_order() -> None:
     jobs = [
-        _job("convert-1", slot="convert-1-output", tool="document.read"),
-        _job("convert-2", slot="convert-2-output", tool="document.read"),
+        _job(
+            "convert-1",
+            slot="convert-1-output",
+            source_format="docx",
+            target_format="txt",
+        ),
+        _job(
+            "convert-2",
+            slot="convert-2-output",
+            source_format="docx",
+            target_format="md",
+        ),
         _job(
             "convert-3",
             depends_on=("convert-1", "convert-2"),
             slot="convert-3-output",
+            source_format="txt",
+            target_format="md",
             artifact_ref="convert-1",
         ),
     ]

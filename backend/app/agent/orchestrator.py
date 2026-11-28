@@ -260,16 +260,23 @@ class TurnOrchestrator:
             select(Job).where(Job.turn_id == turn.id).order_by(Job.plan_index.asc()),
         ).all()
         plan = _rebuild_plan(turn)
-        plan_ids = plan[0]
+        plan_to_row = plan[0]
         jobs_dag = plan[1]
+        row_to_plan = {
+            row_id: plan_job_id for plan_job_id, row_id in plan_to_row.items()
+        }
         entries = tuple(
             JobPlanEntry(
-                plan_job_id=plan_ids.get(row.id, row.id),
+                plan_job_id=row_to_plan.get(row.id, row.id),
                 job_row_id=row.id,
                 job_type=row.job_type,
                 status=JobStatus(row.status),
                 dependency_state=DependencyState(row.dependency_state),
-                depends_on=_dependency_rows(row.id, plan_ids, jobs_dag),
+                depends_on=_dependency_rows(
+                    row_to_plan.get(row.id, row.id),
+                    plan_to_row,
+                    jobs_dag,
+                ),
                 target_format=row.target_format,
                 artifact_slot=row.artifact_slot,
             )
@@ -346,16 +353,16 @@ def _entries(persisted: PersistedPlan) -> tuple[JobPlanEntry, ...]:
 
 
 def _dependency_rows(
-    row_id: str,
-    plan_ids: dict[str, str],
+    plan_job_id: str,
+    plan_to_row: dict[str, str],
     dag: JobDag,
 ) -> tuple[str, ...]:
-    plan_job_id = plan_ids.get(row_id)
-    if plan_job_id is None or plan_job_id not in dag.by_id():
+    by_id = dag.by_id()
+    if plan_job_id not in by_id:
         return ()
     return tuple(
-        plan_ids.get(dependency, dependency)
-        for dependency in dag.by_id()[plan_job_id].depends_on
+        plan_to_row.get(dependency, dependency)
+        for dependency in by_id[plan_job_id].depends_on
     )
 
 
@@ -363,13 +370,13 @@ def _rebuild_plan(
     turn: TaskTurn,
 ) -> tuple[dict[str, str], JobDag]:
     payload = dict(turn.plan_json or {})
-    row_ids = {
-        str(value): str(key)
+    plan_to_row = {
+        str(key): str(value)
         for key, value in dict(payload.get("job_row_ids", {})).items()
     }
     jobs_payload = payload.get("jobs", [])
     dag = JobDag.model_validate({"jobs": jobs_payload})
-    return row_ids, dag
+    return plan_to_row, dag
 
 
 def _turn_status_for(entries: tuple[JobPlanEntry, ...]) -> TurnStatus:

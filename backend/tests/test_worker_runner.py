@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 from uuid import UUID
 
@@ -12,6 +13,7 @@ from app.infrastructure.db.models.event import ExecutionEvent
 from app.infrastructure.db.models.job import Job, JobDependency, JobInput
 from app.infrastructure.db.models.task import Task, TaskTurn
 from app.infrastructure.model_gateway import FakeModelGateway, ModelOperation
+from app.scheduling.aggregation import aggregate_turn_status
 from app.worker.executor import JobExecutionOutcome, JobExecutionRequest
 from app.worker.lease import LeaseManager
 from app.worker.runner import WorkerRunner
@@ -29,12 +31,48 @@ class RecordingExecutor:
     def __init__(self, outcomes: list[JobExecutionOutcome] | None = None) -> None:
         self.requests: list[JobExecutionRequest] = []
         self._outcomes = list(outcomes or [])
+        self.completed = 0
 
     async def execute(self, request: JobExecutionRequest) -> JobExecutionOutcome:
         self.requests.append(request)
         if self._outcomes:
-            return self._outcomes.pop(0)
-        return JobExecutionOutcome.succeeded(f"{request.job_type} 完成")
+            outcome = self._outcomes.pop(0)
+        else:
+            outcome = JobExecutionOutcome.succeeded(f"{request.job_type} 完成")
+        self.completed += 1
+        return outcome
+
+
+class LeaseLostAfterOneJob(LeaseManager):
+    def __init__(
+        self,
+        *args,
+        executor: RecordingExecutor,
+        **kwargs,
+    ) -> None:
+        super().__init__(*args, **kwargs)
+        self._executor = executor
+
+    def heartbeat(self, task_id: str):  # pyright: ignore[reportUnknownParameterType]
+        if self._executor.completed >= 1:
+            return None
+        return super().heartbeat(task_id)
+
+
+class RecordingLease(LeaseManager):
+    def __init__(self, *args, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self.heartbeat_count = 0
+
+    def heartbeat(self, task_id: str):  # pyright: ignore[reportUnknownParameterType]
+        self.heartbeat_count += 1
+        return super().heartbeat(task_id)
+
+
+class SlowExecutor(RecordingExecutor):
+    async def execute(self, request: JobExecutionRequest) -> JobExecutionOutcome:
+        await asyncio.sleep(0.05)
+        return await super().execute(request)
 
 
 def _runner(database, clock, gateway, *, executor=None) -> WorkerRunner:
@@ -58,6 +96,20 @@ def _event_types(database, task_id: str) -> list[str]:
                 .order_by(ExecutionEvent.id.asc()),
             ).all(),
         )
+
+
+def test_aggregation_does_not_finalize_mixed_job_statuses() -> None:
+    assert (
+        aggregate_turn_status(["succeeded", "planned"], awaiting_executor=False)
+        is TurnStatus.RUNNING
+    )
+    assert (
+        aggregate_turn_status(
+            ["succeeded", "waiting_dependency"],
+            awaiting_executor=False,
+        )
+        is TurnStatus.WAITING_DEPENDENCY
+    )
 
 
 @pytest.mark.asyncio
@@ -144,6 +196,44 @@ async def test_second_cycle_reuses_the_plan_without_new_plan_events(
 
 
 @pytest.mark.asyncio
+async def test_reused_plan_reports_persisted_dependency_row_ids(
+    tmp_path: Path,
+) -> None:
+    database = prepare_database(tmp_path)
+    clock = fixed_clock()
+    task_id, _, _ = create_task_with_turn(
+        database.sessions,
+        instruction="生成报告并转换为 PDF",
+    )
+    gateway = FakeModelGateway(
+        responses={
+            ModelOperation.UNDERSTAND: intent_payload(
+                task_kinds=("generate_from_scratch",),
+                outputs=[{"label": "report", "format": "pdf"}],
+                generation={
+                    "requested": True,
+                    "source_file_ids": [],
+                    "structure": {"sections": ["summary"]},
+                },
+            ),
+        },
+    )
+    runner = _runner(database, clock, gateway)
+    await runner.run_once()
+
+    second = await runner.run_once()
+
+    assert second.plan is not None
+    with database.sessions() as session:
+        jobs = session.scalars(
+            select(Job)
+            .where(Job.task_id == task_id)
+            .order_by(Job.plan_index.asc()),
+        ).all()
+    assert second.plan.jobs[1].depends_on == (jobs[0].id,)
+
+
+@pytest.mark.asyncio
 async def test_clarification_pauses_the_turn(tmp_path: Path) -> None:
     database = prepare_database(tmp_path)
     clock = fixed_clock()
@@ -217,7 +307,10 @@ async def test_model_failure_marks_the_turn_failed(tmp_path: Path) -> None:
     assert turn is not None
     assert turn.status == TurnStatus.FAILED.value
     assert turn.error_json is not None
-    assert turn.error_json["code"] == "MODEL_OUTPUT_INVALID"
+    assert turn.error_json["code"] == "MODEL_UNAVAILABLE"
+    details = turn.error_json["details"]
+    assert isinstance(details, dict)
+    assert details["model_error"] == "MODEL_RESPONSE_UNAVAILABLE"
     assert task is not None
     assert task.status == TaskStatus.FAILED.value
     assert task.lease_owner is None
@@ -273,6 +366,47 @@ async def test_executor_runs_ready_jobs_serially_and_aggregates(
     types = _event_types(database, task_id)
     assert "job.status" in types
     assert types[-2:] == ["turn.finished", "task.finished"]
+
+
+@pytest.mark.asyncio
+async def test_worker_heartbeats_while_a_job_is_running(tmp_path: Path) -> None:
+    database = prepare_database(tmp_path)
+    clock = fixed_clock()
+    _, _, file_ids = create_task_with_turn(
+        database.sessions,
+        files=[("notes.txt", "txt", {})],
+    )
+    gateway = FakeModelGateway(
+        responses={
+            ModelOperation.UNDERSTAND: intent_payload(
+                file_ids=(file_ids["notes.txt"],),
+                task_kinds=("convert",),
+                conversion_targets=[
+                    {"source_format": "txt", "target_format": "md"},
+                ],
+            ),
+        },
+    )
+    executor = SlowExecutor()
+    lease = RecordingLease(
+        database.sessions,
+        clock,
+        worker_id="worker-test",
+    )
+    runner = WorkerRunner(
+        session_factory=database.sessions,
+        clock=clock,
+        gateway=gateway,
+        lease=lease,
+        executor=executor,
+        idle_sleep_seconds=0.0,
+        heartbeat_interval_seconds=0.01,
+    )
+
+    result = await runner.run_once()
+
+    assert result.turn_status is TurnStatus.SUCCEEDED
+    assert lease.heartbeat_count >= 2
 
 
 @pytest.mark.asyncio
@@ -358,6 +492,7 @@ async def test_failed_predecessor_blocks_the_dependent_job(tmp_path: Path) -> No
     assert jobs[1].dependency_state == "blocked"
     assert turn is not None
     assert turn.status == TurnStatus.FAILED.value
+    assert "job.blocked" in _event_types(database, task_id)
 
 
 @pytest.mark.asyncio
@@ -393,4 +528,67 @@ async def test_startup_recovery_interrupts_the_abandoned_task(tmp_path: Path) ->
     assert task.status == TaskStatus.INTERRUPTED.value
     assert turn is not None
     assert turn.status == TurnStatus.INTERRUPTED.value
-    assert "task.finished" in _event_types(database, task_id)
+    types = _event_types(database, task_id)
+    assert "turn.finished" in types
+    assert types.count("task.finished") == 1
+
+
+@pytest.mark.asyncio
+async def test_lease_loss_mid_dispatch_does_not_finalize_the_task(
+    tmp_path: Path,
+) -> None:
+    database = prepare_database(tmp_path)
+    clock = fixed_clock()
+    task_id, turn_id, file_ids = create_task_with_turn(
+        database.sessions,
+        instruction="读取 notes.txt 并转换为 md",
+        files=[("notes.txt", "txt", {})],
+    )
+    gateway = FakeModelGateway(
+        responses={
+            ModelOperation.UNDERSTAND: intent_payload(
+                file_ids=(file_ids["notes.txt"],),
+                task_kinds=("read", "convert"),
+                conversion_targets=[
+                    {"source_format": "txt", "target_format": "md"},
+                ],
+            ),
+        },
+    )
+    executor = RecordingExecutor()
+    lease = LeaseLostAfterOneJob(
+        database.sessions,
+        clock,
+        worker_id="worker-test",
+        executor=executor,
+    )
+    runner = WorkerRunner(
+        session_factory=database.sessions,
+        clock=clock,
+        gateway=gateway,
+        lease=lease,
+        executor=executor,
+        idle_sleep_seconds=0.0,
+    )
+
+    result = await runner.run_once()
+
+    assert result.error is not None
+    assert result.turn_status is not TurnStatus.SUCCEEDED
+    with database.sessions() as session:
+        task = session.get(Task, task_id)
+        turn = session.get(TaskTurn, turn_id)
+        jobs = session.scalars(
+            select(Job)
+            .where(Job.task_id == task_id)
+            .order_by(Job.plan_index.asc()),
+        ).all()
+
+    assert task is not None
+    assert task.status == TaskStatus.RUNNING.value
+    assert turn is not None
+    assert turn.status == TurnStatus.RUNNING.value
+    assert [job.status for job in jobs] == [
+        JobStatus.SUCCEEDED.value,
+        JobStatus.PLANNED.value,
+    ]

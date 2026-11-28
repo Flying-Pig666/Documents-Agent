@@ -208,6 +208,16 @@ def _check_job_shape(jobs: list[PlanJob], by_id: dict[str, PlanJob]) -> None:
                         "problem": f"job_artifact_ref_unknown:{ref.id}",
                     },
                 )
+            if ref.kind == "job_artifact" and ref.id not in job.depends_on:
+                problems.append(
+                    {
+                        "job_id": job.job_id,
+                        "problem": (
+                            "job_artifact_ref_must_be_declared_dependency:"
+                            f"{ref.id}"
+                        ),
+                    },
+                )
     if problems:
         raise PlanValidationError(
             ErrorCode.VALIDATION_FAILED,
@@ -233,7 +243,23 @@ def _check_capabilities(
         if job.job_type is not JobType.CONVERT:
             continue
         target = job.output.format if job.output is not None else None
-        source = _declared_source_format(job, by_id)
+        declared_source = _declared_source_format(job)
+        actual_source = _artifact_source_format(job, by_id)
+        if (
+            declared_source is not None
+            and actual_source is not None
+            and declared_source is not actual_source
+        ):
+            raise PlanValidationError(
+                ErrorCode.VALIDATION_FAILED,
+                "转换 Job 声明的源格式与前驱产物不一致",
+                details={
+                    "job_id": job.job_id,
+                    "declared_source_format": declared_source.value,
+                    "actual_source_format": actual_source.value,
+                },
+            )
+        source = actual_source or declared_source
         if target is None or source is None:
             raise PlanValidationError(
                 ErrorCode.VALIDATION_FAILED,
@@ -252,22 +278,36 @@ def _check_capabilities(
             )
 
 
-def _declared_source_format(
-    job: PlanJob,
-    by_id: dict[str, PlanJob],
-) -> SupportedFormat | None:
-    """Resolve a conversion source format from the plan, never from disk."""
-
+def _declared_source_format(job: PlanJob) -> SupportedFormat | None:
     declared = job.operation.arguments.get("source_format")
     if isinstance(declared, str):
         try:
             return SupportedFormat(declared)
         except ValueError:
             return None
+    return None
+
+
+def _artifact_source_format(
+    job: PlanJob,
+    by_id: dict[str, PlanJob],
+) -> SupportedFormat | None:
+    formats: set[SupportedFormat] = set()
     for ref in job.input_refs:
         if ref.kind != "job_artifact":
             continue
         predecessor = by_id.get(ref.id)
         if predecessor is not None and predecessor.output is not None:
-            return predecessor.output.format
-    return None
+            formats.add(predecessor.output.format)
+    if not formats:
+        return None
+    if len(formats) != 1:
+        raise PlanValidationError(
+            ErrorCode.VALIDATION_FAILED,
+            "单个转换 Job 只能绑定一种源格式",
+            details={
+                "job_id": job.job_id,
+                "source_formats": sorted(item.value for item in formats),
+            },
+        )
+    return next(iter(formats))

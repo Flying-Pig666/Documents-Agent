@@ -142,7 +142,7 @@ async def test_schema_failure_maps_to_a_stable_error_code() -> None:
 
 
 @pytest.mark.asyncio
-async def test_model_transport_fault_maps_to_a_stable_error_code() -> None:
+async def test_model_transport_fault_maps_to_model_unavailable() -> None:
     file_profile = profile(name="notes.txt", file_format="txt")
     gateway = FaultInjectingModelGateway(
         FakeModelGateway(
@@ -160,7 +160,7 @@ async def test_model_transport_fault_maps_to_a_stable_error_code() -> None:
             UnderstandRequest(instruction="总结文件", files=(file_profile,)),
         )
 
-    assert excinfo.value.code is ErrorCode.MODEL_OUTPUT_INVALID
+    assert excinfo.value.code is ErrorCode.MODEL_UNAVAILABLE
     assert excinfo.value.details["model_error"] == ModelErrorCode.MODEL_TIMEOUT.value
 
 

@@ -116,6 +116,89 @@ def test_conversion_targets_from_upload_need_no_predecessor() -> None:
     assert job.operation.arguments["source_format"] == "txt"
 
 
+def test_two_upload_conversions_create_one_job_per_file() -> None:
+    first = profile(name="a.txt", file_format="txt")
+    second = profile(name="b.txt", file_format="txt")
+    plan = _compile(
+        intent_payload(
+            file_ids=(first.file_id, second.file_id),
+            task_kinds=("convert",),
+            conversion_targets=[{"source_format": "txt", "target_format": "md"}],
+        ),
+        _roles(first, second),
+        (first, second),
+    )
+
+    jobs = [job for job in plan.dag.jobs if job.job_type is JobType.CONVERT]
+    assert len(jobs) == 2
+    assert [len(job.input_refs) for job in jobs] == [1, 1]
+    assert len({job.output.artifact_slot for job in jobs if job.output}) == 2
+
+
+def test_conversion_source_must_match_the_available_producer() -> None:
+    docx = profile(name="report.docx", file_format="docx")
+
+    with pytest.raises(PlanValidationError) as excinfo:
+        _compile(
+            intent_payload(
+                file_ids=(docx.file_id,),
+                task_kinds=("edit", "convert"),
+                outputs=[{"label": "edited", "format": "docx"}],
+                conversion_targets=[
+                    {"source_format": "txt", "target_format": "md"},
+                ],
+            ),
+            _roles(docx),
+            (docx,),
+        )
+
+    assert excinfo.value.code is ErrorCode.JOB_INPUT_UNAVAILABLE
+
+
+def test_edit_conversion_attaches_to_the_edited_intermediate() -> None:
+    docx = profile(name="report.docx", file_format="docx")
+    plan = _compile(
+        intent_payload(
+            file_ids=(docx.file_id,),
+            task_kinds=("edit", "convert"),
+            outputs=[{"label": "edited-pdf", "format": "pdf"}],
+            conversion_targets=[
+                {"source_format": "docx", "target_format": "pdf"},
+            ],
+        ),
+        _roles(docx),
+        (docx,),
+    )
+
+    edit = plan.dag.by_id()["edit-1"]
+    convert = plan.dag.by_id()["convert-1"]
+    assert edit.output is not None
+    assert edit.output.format is SupportedFormat.DOCX
+    assert convert.depends_on == ["edit-1"]
+    assert convert.input_refs[0].kind == "job_artifact"
+    assert convert.input_refs[0].id == "edit-1"
+    assert convert.operation.arguments["source_format"] == "docx"
+
+
+def test_two_docx_edits_create_one_job_per_file() -> None:
+    first = profile(name="a.docx", file_format="docx")
+    second = profile(name="b.docx", file_format="docx")
+    plan = _compile(
+        intent_payload(
+            file_ids=(first.file_id, second.file_id),
+            task_kinds=("edit",),
+            outputs=[{"label": "edited", "format": "docx"}],
+        ),
+        _roles(first, second),
+        (first, second),
+    )
+
+    jobs = [job for job in plan.dag.jobs if job.job_type is JobType.EDIT]
+    assert len(jobs) == 2
+    assert [len(job.input_refs) for job in jobs] == [1, 1]
+    assert len({job.output.artifact_slot for job in jobs if job.output}) == 2
+
+
 def test_template_intent_uses_the_template_role() -> None:
     template = profile(
         name="report.docx",

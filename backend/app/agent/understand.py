@@ -24,7 +24,11 @@ from app.agent.intent import (
 from app.agent.roles import FileProfile, detect_role_candidates, selected_role_for
 from app.api.errors import ErrorCode
 from app.api.schemas.uploads import FileRole
-from app.infrastructure.model_gateway import ModelGateway, ModelGatewayError
+from app.infrastructure.model_gateway import (
+    ModelErrorCode,
+    ModelGateway,
+    ModelGatewayError,
+)
 from app.scheduling.errors import DomainError
 from app.scheduling.plan import PlanLimits
 
@@ -88,7 +92,11 @@ class UnderstandService:
             intent = await self._gateway.understand(context.to_payload(), Intent)
         except ModelGatewayError as exc:
             raise DomainError(
-                ErrorCode.MODEL_OUTPUT_INVALID,
+                (
+                    ErrorCode.MODEL_OUTPUT_INVALID
+                    if exc.code is ModelErrorCode.MODEL_SCHEMA_INVALID
+                    else ErrorCode.MODEL_UNAVAILABLE
+                ),
                 exc.message,
                 details={
                     "model_error": exc.code.value,

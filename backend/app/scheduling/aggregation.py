@@ -52,6 +52,13 @@ def aggregate_turn_status(
         return (
             TurnStatus.WAITING_DEPENDENCY if awaiting_executor else TurnStatus.RUNNING
         )
+    non_terminal = [
+        status for status in statuses if status not in TERMINAL_JOB_STATUSES
+    ]
+    if non_terminal:
+        if awaiting_executor or JobStatus.WAITING_DEPENDENCY.value in non_terminal:
+            return TurnStatus.WAITING_DEPENDENCY
+        return TurnStatus.RUNNING
 
     deliverable = [
         status for status in terminal if status in DELIVERABLE_JOB_STATUSES

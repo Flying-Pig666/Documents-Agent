@@ -112,33 +112,26 @@ class PlanCompiler:
         if read_job is not None:
             jobs.append(read_job)
 
-        # A read job produces an answer, not an artifact, so no delivery job
-        # depends on it; every delivery job starts from its own declared inputs.
-        delivery_previous: str | None = None
+        jobs.extend(self._edit_jobs(request, kinds))
 
-        edit_job = self._edit_job(request, kinds, delivery_previous)
-        if edit_job is not None:
-            jobs.append(edit_job)
-            delivery_previous = edit_job.job_id
-
-        template_job = self._template_job(request, kinds, delivery_previous)
+        # Independent delivery intents start from their own inputs. Conversion
+        # jobs are attached later to an explicit producer or upload.
+        template_job = self._template_job(request, kinds, None)
         if template_job is not None:
             jobs.append(template_job)
-            delivery_previous = template_job.job_id
 
-        generate_jobs, delivery_previous = self._generate_jobs(
+        generate_jobs, _ = self._generate_jobs(
             request,
             kinds,
-            delivery_previous,
+            None,
         )
         jobs.extend(generate_jobs)
 
-        compose_job = self._compose_job(request, kinds, delivery_previous)
+        compose_job = self._compose_job(request, kinds, None)
         if compose_job is not None:
             jobs.append(compose_job)
-            delivery_previous = compose_job.job_id
 
-        jobs.extend(self._conversion_jobs(request, delivery_previous))
+        jobs.extend(self._conversion_jobs(request, jobs))
         return jobs
 
     # ------------------------------------------------------------------ jobs
@@ -167,14 +160,13 @@ class PlanCompiler:
             verification_checks=list(_DEFAULT_VERIFICATION[JobType.READ]),
         )
 
-    def _edit_job(
+    def _edit_jobs(
         self,
         request: CompileInput,
         kinds: set[TaskKind],
-        previous: str | None,
-    ) -> PlanJob | None:
+    ) -> list[PlanJob]:
         if TaskKind.EDIT not in kinds:
-            return None
+            return []
         candidates = tuple(
             profile
             for profile in request.files
@@ -187,24 +179,41 @@ class PlanCompiler:
                 "编辑任务需要至少一个可用基准文件",
                 details={"file_count": len(request.files)},
             )
-        output = self._output_for(request.intent, candidates)
-        return PlanJob(
-            job_id="edit-1",
-            job_type=JobType.EDIT,
-            goal=request.intent.goal,
-            input_refs=self._uploaded_refs(request, candidates),
-            depends_on=[previous] if previous is not None else [],
-            output=PlanOutput(format=output.format, artifact_slot="edit-1-output"),
-            operation=PlanOperation(
-                tool=EDIT_TOOL,
-                arguments={
-                    "output_label": output.label,
-                    "hard_constraints": list(request.intent.hard_constraints),
-                },
-                expected_effect="按用户要求修改指定区域并输出新文件",
-            ),
-            verification_checks=list(_DEFAULT_VERIFICATION[JobType.EDIT]),
-        )
+        jobs: list[PlanJob] = []
+        for index, candidate in enumerate(candidates, start=1):
+            output = self._producer_output_for_index(
+                request.intent,
+                index - 1,
+                (candidate,),
+                frozenset({candidate.format}),
+            )
+            job_id = f"edit-{index}"
+            jobs.append(
+                PlanJob(
+                    job_id=job_id,
+                    job_type=JobType.EDIT,
+                    goal=request.intent.goal,
+                    input_refs=self._uploaded_refs(request, (candidate,)),
+                    output=PlanOutput(
+                        format=output.format,
+                        artifact_slot=f"{job_id}-output",
+                    ),
+                    operation=PlanOperation(
+                        tool=EDIT_TOOL,
+                        arguments={
+                            "output_label": output.label,
+                            "hard_constraints": list(
+                                request.intent.hard_constraints
+                            ),
+                        },
+                        expected_effect="按用户要求修改指定区域并输出新文件",
+                    ),
+                    verification_checks=list(
+                        _DEFAULT_VERIFICATION[JobType.EDIT]
+                    ),
+                ),
+            )
+        return jobs
 
     def _template_job(
         self,
@@ -230,7 +239,11 @@ class PlanCompiler:
             for profile in request.files
             if request.roles[profile.file_id] is FileRole.DATA_SOURCE
         )
-        output = self._output_for(request.intent, templates)
+        output = self._producer_output(
+            request.intent,
+            templates,
+            frozenset({templates[0].format}),
+        )
         ordered = (*templates, *data_sources)
         return PlanJob(
             job_id="template-1",
@@ -363,56 +376,76 @@ class PlanCompiler:
     def _conversion_jobs(
         self,
         request: CompileInput,
-        previous: str | None,
+        existing_jobs: list[PlanJob],
     ) -> list[PlanJob]:
-        jobs: list[PlanJob] = []
-        next_index = 2 if previous == "convert-1" else 1
-        for offset, target in enumerate(request.intent.conversion_targets):
-            job_id = f"convert-{next_index + offset}"
+        jobs = list(existing_jobs)
+        added: list[PlanJob] = []
+        next_index = self._next_convert_index(jobs)
+        for target in request.intent.conversion_targets:
             label = target.label or (
                 f"{target.source_format.value} 转 {target.target_format.value}"
             )
-            if previous is None:
-                jobs.append(self._convert_from_uploads(job_id, target, request, label))
-            else:
-                jobs.append(
-                    self._convert_job(
-                        job_id=job_id,
-                        source_format=target.source_format,
+            producers = tuple(
+                job
+                for job in jobs
+                if job.output is not None
+                and job.output.format is target.source_format
+            )
+            if producers:
+                for producer in producers:
+                    assert producer.output is not None
+                    job = self._convert_job(
+                        job_id=f"convert-{next_index}",
+                        source_format=producer.output.format,
                         target_format=target.target_format,
-                        predecessor=previous,
+                        predecessor=producer.job_id,
                         label=label,
-                    ),
-                )
-            previous = job_id
-        return jobs
+                    )
+                    next_index += 1
+                    jobs.append(job)
+                    added.append(job)
+                continue
 
-    def _convert_from_uploads(
+            matching = tuple(
+                profile
+                for profile in request.files
+                if profile.format is target.source_format
+            )
+            if not matching:
+                raise PlanValidationError(
+                    ErrorCode.JOB_INPUT_UNAVAILABLE,
+                    f"没有可转换的 {target.source_format.value} 文件",
+                    details={
+                        "source_format": target.source_format.value,
+                        "target_format": target.target_format.value,
+                    },
+                )
+            for profile in matching:
+                job = self._convert_from_upload(
+                    job_id=f"convert-{next_index}",
+                    target=target,
+                    request=request,
+                    profile=profile,
+                    label=label,
+                )
+                next_index += 1
+                jobs.append(job)
+                added.append(job)
+        return added
+
+    def _convert_from_upload(
         self,
         job_id: str,
         target: ConversionTarget,
         request: CompileInput,
+        profile: FileProfile,
         label: str,
     ) -> PlanJob:
-        matching = tuple(
-            profile
-            for profile in request.files
-            if profile.format is target.source_format
-        )
-        if not matching:
-            raise PlanValidationError(
-                ErrorCode.JOB_INPUT_UNAVAILABLE,
-                f"没有可转换的 {target.source_format.value} 文件",
-                details={
-                    "source_format": target.source_format.value,
-                    "target_format": target.target_format.value,
-                },
-            )
         return PlanJob(
             job_id=job_id,
             job_type=JobType.CONVERT,
             goal=f"将 {target.source_format.value} 转换为 {target.target_format.value}",
-            input_refs=self._uploaded_refs(request, matching),
+            input_refs=self._uploaded_refs(request, (profile,)),
             depends_on=[],
             output=PlanOutput(
                 format=target.target_format,
@@ -429,6 +462,15 @@ class PlanCompiler:
             ),
             verification_checks=list(_DEFAULT_VERIFICATION[JobType.CONVERT]),
         )
+
+    @staticmethod
+    def _next_convert_index(jobs: list[PlanJob]) -> int:
+        indices: list[int] = []
+        for job in jobs:
+            prefix, separator, suffix = job.job_id.partition("-")
+            if prefix == "convert" and separator and suffix.isdigit():
+                indices.append(int(suffix))
+        return max(indices, default=0) + 1
 
     def _convert_job(
         self,
@@ -484,6 +526,49 @@ class PlanCompiler:
             )
             for ordinal, profile in enumerate(profiles)
         ]
+
+    @staticmethod
+    def _producer_output_for_index(
+        intent: Intent,
+        index: int,
+        profiles: tuple[FileProfile, ...],
+        source_formats: frozenset[SupportedFormat],
+    ) -> IntentOutput:
+        output = PlanCompiler._output_for_index(intent, index, profiles)
+        for target in intent.conversion_targets:
+            if (
+                target.target_format is output.format
+                and target.source_format in source_formats
+            ):
+                return IntentOutput(
+                    label=output.label,
+                    format=target.source_format,
+                    source_job_hint=output.source_job_hint,
+                )
+        return output
+
+    @staticmethod
+    def _producer_output(
+        intent: Intent,
+        profiles: tuple[FileProfile, ...],
+        source_formats: frozenset[SupportedFormat],
+    ) -> IntentOutput:
+        return PlanCompiler._producer_output_for_index(
+            intent,
+            0,
+            profiles,
+            source_formats,
+        )
+
+    @staticmethod
+    def _output_for_index(
+        intent: Intent,
+        index: int,
+        profiles: tuple[FileProfile, ...],
+    ) -> IntentOutput:
+        if index < len(intent.outputs):
+            return intent.outputs[index]
+        return PlanCompiler._output_for(intent, profiles)
 
     @staticmethod
     def _output_for(
