@@ -1,0 +1,169 @@
+"""Structured understanding result produced by the Agent before planning.
+
+The objects in this module are validated with the same strict contract model used
+for HTTP payloads, but they are not part of the OpenAPI document yet (see
+``docs/superpowers/specs/2026-11-28-be2-m1-agent-scheduling-design.md`` 2.2).
+"""
+
+from __future__ import annotations
+
+from typing import Self
+from uuid import UUID
+
+from pydantic import Field, JsonValue, model_validator
+
+from app.api.schemas.common import ContractModel
+from app.api.schemas.tasks import TaskKind
+from app.api.schemas.uploads import FileRole, SupportedFormat
+
+MAX_INSTRUCTION_LENGTH = 8000
+MAX_FILES_PER_TASK = 10
+
+
+class IntentModel(ContractModel):
+    """Base class for understanding payloads, keeping ``extra='forbid'``."""
+
+
+class FileRoleCandidate(IntentModel):
+    role: FileRole
+    confidence: float = Field(ge=0.0, le=1.0)
+    evidence: list[str] = Field(default_factory=list[str])
+
+
+class IntentFile(IntentModel):
+    file_id: UUID
+    candidate_roles: list[FileRoleCandidate] = Field(
+        default_factory=list[FileRoleCandidate],
+    )
+    selected_role: FileRole | None = None
+    confidence: float = Field(default=0.0, ge=0.0, le=1.0)
+    evidence: list[str] = Field(default_factory=list[str])
+
+    @model_validator(mode="after")
+    def _selected_role_must_be_candidate(self) -> Self:
+        if self.selected_role is None:
+            return self
+        candidates = {candidate.role for candidate in self.candidate_roles}
+        if self.selected_role not in candidates:
+            raise ValueError(
+                "selected_role 必须是 candidate_roles 中的一项",
+            )
+        return self
+
+
+class IntentOutput(IntentModel):
+    label: str = Field(min_length=1, max_length=200)
+    format: SupportedFormat
+    source_job_hint: str | None = Field(default=None, max_length=64)
+
+
+class ConversionTarget(IntentModel):
+    source_format: SupportedFormat
+    target_format: SupportedFormat
+    label: str | None = Field(default=None, max_length=200)
+
+
+class GenerationIntent(IntentModel):
+    requested: bool = False
+    source_file_ids: list[UUID] = Field(default_factory=list[UUID])
+    structure: dict[str, JsonValue] | None = None
+
+
+class SuggestedAnswer(IntentModel):
+    label: str = Field(min_length=1, max_length=200)
+    value: str = Field(min_length=1, max_length=MAX_INSTRUCTION_LENGTH)
+    rationale: str = Field(min_length=1, max_length=500)
+    recommended: bool = False
+
+
+class ClarificationIntent(IntentModel):
+    required: bool = False
+    question: str | None = Field(default=None, max_length=2000)
+    suggested_answers: list[SuggestedAnswer] = Field(
+        default_factory=list[SuggestedAnswer],
+    )
+
+    @model_validator(mode="after")
+    def _clarification_shape(self) -> Self:
+        if not self.required:
+            if self.question is not None or self.suggested_answers:
+                raise ValueError("未要求澄清时不得携带问题或选项")
+            return self
+        if self.question is None or not self.question.strip():
+            raise ValueError("要求澄清时必须提供问题")
+        if not 2 <= len(self.suggested_answers) <= 3:
+            raise ValueError("澄清必须提供 2 至 3 个互斥选项")
+        recommended = [
+            answer for answer in self.suggested_answers if answer.recommended
+        ]
+        if len(recommended) != 1:
+            raise ValueError("澄清选项必须恰有一个推荐项")
+        values = {answer.value for answer in self.suggested_answers}
+        labels = {answer.label for answer in self.suggested_answers}
+        if len(values) != len(self.suggested_answers) or len(labels) != len(
+            self.suggested_answers,
+        ):
+            raise ValueError("澄清选项必须互斥")
+        return self
+
+
+class Intent(IntentModel):
+    """Design 5.2 structured understanding object."""
+
+    task_kinds: list[TaskKind] = Field(min_length=1, max_length=6)
+    goal: str = Field(min_length=1, max_length=1000)
+    files: list[IntentFile] = Field(default_factory=list[IntentFile])
+    outputs: list[IntentOutput] = Field(default_factory=list[IntentOutput])
+    conversion_targets: list[ConversionTarget] = Field(
+        default_factory=list[ConversionTarget],
+    )
+    generation: GenerationIntent = Field(default_factory=GenerationIntent)
+    required_operations: list[str] = Field(default_factory=list[str])
+    hard_constraints: list[str] = Field(default_factory=list[str])
+    assumptions: list[str] = Field(default_factory=list[str])
+    clarification: ClarificationIntent = Field(default_factory=ClarificationIntent)
+
+    @model_validator(mode="after")
+    def _intent_invariants(self) -> Self:
+        if len(set(self.task_kinds)) != len(self.task_kinds):
+            raise ValueError("task_kinds 不能重复")
+        file_ids = [item.file_id for item in self.files]
+        if len(set(file_ids)) != len(file_ids):
+            raise ValueError("files 中的 file_id 不能重复")
+        if self.generation.requested:
+            if TaskKind.GENERATE_FROM_SCRATCH not in self.task_kinds:
+                raise ValueError(
+                    "generation.requested 需要 generate_from_scratch 任务类型",
+                )
+            unknown = [
+                str(file_id)
+                for file_id in self.generation.source_file_ids
+                if file_id not in set(file_ids)
+            ]
+            if unknown:
+                raise ValueError(
+                    f"generation.source_file_ids 引用了未声明的文件: {unknown}",
+                )
+        return self
+
+
+def intake_errors(
+    *,
+    instruction: str,
+    upload_count: int,
+) -> tuple[str, ...]:
+    """Return deterministic intake problems for a task or turn request.
+
+    The HTTP layer already enforces these limits; the worker re-checks them
+    because a turn can also be resumed without passing through the API again.
+    """
+
+    problems: list[str] = []
+    stripped = instruction.strip()
+    if not stripped:
+        problems.append("指令不能为空")
+    if len(instruction) > MAX_INSTRUCTION_LENGTH:
+        problems.append(f"指令超过 {MAX_INSTRUCTION_LENGTH} 个字符")
+    if upload_count > MAX_FILES_PER_TASK:
+        problems.append(f"文件数超过 {MAX_FILES_PER_TASK} 个")
+    return tuple(problems)
