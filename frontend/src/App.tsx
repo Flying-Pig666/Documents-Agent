@@ -14,6 +14,7 @@ import {
 
 import { AppShell } from './components/AppShell';
 import { PrivacyPage } from './app/PrivacyPage';
+import { FileDock } from './features/uploads/FileDock';
 import { queryClient } from './app/queryClient';
 import {
   isWorkspaceView,
@@ -102,12 +103,16 @@ function WorkspacePage({ taskId }: { taskId?: string }) {
             />
           </div>
           <div className="panel-content">
-            <div className="panel-placeholder">
-              <div>
-                <strong>{content.emptyTitle}</strong>
-                <span>{content.emptyDescription}</span>
+            {taskId || activeView !== 'conversation' ? (
+              <div className="panel-placeholder">
+                <div>
+                  <strong>{content.emptyTitle}</strong>
+                  <span>{content.emptyDescription}</span>
+                </div>
               </div>
-            </div>
+            ) : (
+              <FileDock />
+            )}
           </div>
         </>
       }
