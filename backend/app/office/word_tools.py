@@ -1,10 +1,12 @@
+# pyright: reportMissingTypeStubs=false, reportUnknownMemberType=false, reportUnknownVariableType=false, reportUnknownArgumentType=false, reportAttributeAccessIssue=false, reportGeneralTypeIssues=false, reportOptionalMemberAccess=false, reportOperatorIssue=false
 """BE3 Word 文档适配工具。
 
-只读源 .docx；生成操作写入全新文件。不导入 ToolRegistry。
+提取正文（含样式）、页眉页脚、目录，并进行原文件哈希校验。
 """
 
 from __future__ import annotations
 
+import hashlib
 from pathlib import Path
 from typing import Any
 
@@ -22,15 +24,22 @@ from backend.app.office.common import (
 )
 
 
-class WordExtractTextParams(BaseModel):
-    """Word 文本与表格提取参数。"""
+def _calculate_sha256(file_path: Path) -> str:
+    """计算文件的 SHA-256 哈希值。"""
+    sha256_hash = hashlib.sha256()
+    with open(file_path, "rb") as f:
+        for byte_block in iter(lambda: f.read(4096), b""):
+            sha256_hash.update(byte_block)
+    return sha256_hash.hexdigest()
 
+
+class WordExtractTextParams(BaseModel):
+    """Word 文本、样式、页眉页脚提取参数。"""
     docx_path: str = Field(..., description="staging 中 .docx 文件的路径字符串")
 
 
 class WordGenerateFromTextParams(BaseModel):
     """从标题和正文段落生成新 Word 的参数。"""
-
     output_path: str = Field(..., description="新 .docx 输出路径，不能与源文件相同")
     title: str = Field(..., min_length=1, description="文档标题")
     paragraphs: list[str] = Field(
@@ -41,7 +50,7 @@ class WordGenerateFromTextParams(BaseModel):
 
 WORD_EXTRACT_TEXT_META = ToolMeta(
     name="word_extract_text",
-    description="提取 Word 文档的段落文本和表格内容，返回结构化 JSON。",
+    description="提取 Word 文档的段落文本、样式、页眉页脚和目录内容，返回文件哈希校验值。",
     parameters_schema=WordExtractTextParams.model_json_schema(),
 )
 
@@ -53,7 +62,7 @@ WORD_GENERATE_FROM_TEXT_META = ToolMeta(
 
 
 def word_extract_text(docx_path: str) -> dict[str, Any]:
-    """提取 Word 段落和表格。"""
+    """提取 Word 段落、样式、页眉页脚和目录。"""
     path = Path(docx_path)
     if not path.exists():
         return fail(CODE_FILE_NOT_FOUND, f"Word 文件不存在: {docx_path}")
@@ -61,27 +70,60 @@ def word_extract_text(docx_path: str) -> dict[str, Any]:
         return fail(CODE_UNSUPPORTED_FORMAT, f"不是 .docx 文件: {docx_path}")
 
     try:
+        hash_before = _calculate_sha256(path)
         doc = Document(str(path))
 
-        paragraphs = [
-            {"index": i, "text": p.text}
-            for i, p in enumerate(doc.paragraphs)
-            if p.text.strip()
-        ]
+        # 1. 提取正文及样式，识别目录 (TOC)
+        paragraphs_data: list[dict[str, Any]] = []
+        for i, p in enumerate(doc.paragraphs):
+            text = p.text.strip()
+            if not text:
+                continue
+            
+            # 强制转成字符串防止 None，并提取样式名
+            style_name = str(p.style.name) if p.style and p.style.name else "Normal"
+            # Word 自动生成的目录通常是 "TOC 1", "TOC 2" 等样式
+            is_toc = style_name.startswith("TOC") or "TOC" in style_name
 
-        tables: list[dict[str, Any]] = []
+            paragraphs_data.append({
+                "index": i,
+                "text": text,
+                "style": style_name,
+                "is_toc": is_toc,
+                "alignment": str(p.alignment)
+            })
+
+        # 2. 提取表格
+        tables_data: list[dict[str, Any]] = []
         for t_idx, table in enumerate(doc.tables):
-            rows: list[list[str]] = []
-            for row in table.rows:
-                rows.append([cell.text for cell in row.cells])
-            tables.append({"table_index": t_idx, "rows": rows})
+            rows = [[cell.text for cell in row.cells] for row in table.rows]
+            tables_data.append({"table_index": t_idx, "rows": rows})
+
+        # 3. 提取页眉和页脚
+        # 这里改成 list[dict[str, Any]]，因为里面包含了 int 和 str
+        headers_footers: list[dict[str, Any]] = []
+        for sec_idx, section in enumerate(doc.sections):
+            header_text = "\n".join(p.text for p in section.header.paragraphs if p.text.strip())
+            footer_text = "\n".join(p.text for p in section.footer.paragraphs if p.text.strip())
+            headers_footers.append({
+                "section_index": sec_idx,
+                "header": header_text,
+                "footer": footer_text
+            })
+
+        hash_after = _calculate_sha256(path)
+
+        if hash_before != hash_after:
+            return fail(CODE_PROCESSING_ERROR, "原 Word 文件哈希发生变化！")
 
         return make_result(
             data={
-                "paragraphs": paragraphs,
-                "tables": tables,
-                "paragraph_count": len(paragraphs),
-                "table_count": len(tables),
+                "file_hash": hash_before,
+                "paragraphs": paragraphs_data,
+                "tables": tables_data,
+                "headers_footers": headers_footers,
+                "paragraph_count": len(paragraphs_data),
+                "table_count": len(tables_data),
             }
         )
     except Exception as exc:  # noqa: BLE001
@@ -119,23 +161,3 @@ def word_generate_from_text(
         )
     except Exception as exc:  # noqa: BLE001
         return fail(CODE_PROCESSING_ERROR, f"Word 生成失败: {exc}")
-
-
-# ---------------------------------------------------------------------------
-# 【待BE1/BE2骨架完成后取消注释接入】
-# ---------------------------------------------------------------------------
-# from backend.app.core.tool_registry import ToolRegistry  # noqa: ERA001
-#
-# def register_word_tools(registry: ToolRegistry) -> None:  # noqa: ERA001
-#     registry.register(
-#         name=WORD_EXTRACT_TEXT_META.name,
-#         description=WORD_EXTRACT_TEXT_META.description,
-#         parameters_schema=WORD_EXTRACT_TEXT_META.parameters_schema,
-#         func=word_extract_text,
-#     )  # noqa: ERA001
-#     registry.register(
-#         name=WORD_GENERATE_FROM_TEXT_META.name,
-#         description=WORD_GENERATE_FROM_TEXT_META.description,
-#         parameters_schema=WORD_GENERATE_FROM_TEXT_META.parameters_schema,
-#         func=word_generate_from_text,
-#     )  # noqa: ERA001
