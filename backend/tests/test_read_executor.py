@@ -254,3 +254,70 @@ def _as_event(row: EventRow) -> dict[str, object]:
         "timestamp": as_utc(row.created_at),
         "data": row.payload_json,
     }
+
+
+@pytest.mark.asyncio
+async def test_empty_text_file_warns_and_cites_nothing(tmp_path: Path) -> None:
+    """An empty file is readable but must not produce a phantom line locator."""
+
+    database = prepare_database(tmp_path)
+    seeded = _seed(database, name="empty.txt", file_format="txt", body=b"   \n\n")
+
+    outcome = await _executor(database).execute(_request(seeded))
+
+    assert outcome.status == "warning"
+    assert outcome.warning_codes == ("EMPTY_DOCUMENT",)
+    with database.sessions() as session:
+        message = session.scalars(
+            select(Message).where(Message.task_id == seeded.task_id),
+        ).one()
+        validation = session.scalars(
+            select(ValidationResult).where(ValidationResult.job_id == seeded.job_id),
+        ).one()
+    assert "line:" not in message.content
+    assert "空文本文件" in message.content
+    assert message.metadata_json["evidence"]["citations"] == []
+    assert validation.status == "warning"
+    assert validation.severity == "warning"
+    assert validation.artifact_id is None
+
+
+@pytest.mark.asyncio
+async def test_header_only_csv_warns_without_records(tmp_path: Path) -> None:
+    database = prepare_database(tmp_path)
+    seeded = _seed(
+        database,
+        name="header.csv",
+        file_format="csv",
+        body=b"department,amount\n",
+    )
+
+    outcome = await _executor(database).execute(_request(seeded))
+
+    assert outcome.status == "warning"
+    assert outcome.warning_codes == ("EMPTY_DATASET",)
+    with database.sessions() as session:
+        message = session.scalars(
+            select(Message).where(Message.task_id == seeded.task_id),
+        ).one()
+    assert "只有表头" in message.content
+    assert "行记录" not in message.content
+
+
+@pytest.mark.asyncio
+async def test_undecodable_bytes_fail_without_side_effects(tmp_path: Path) -> None:
+    database = prepare_database(tmp_path)
+    seeded = _seed(
+        database,
+        name="broken.txt",
+        file_format="txt",
+        body=b"\xff\xff\xff",
+    )
+
+    outcome = await _executor(database).execute(_request(seeded))
+
+    assert outcome.status == "failed"
+    assert outcome.error_code == "INVALID_TEXT_ENCODING"
+    with database.sessions() as session:
+        assert session.scalars(select(Message)).all() == []
+        assert session.scalars(select(ValidationResult)).all() == []

@@ -21,7 +21,7 @@ from app.api.schemas.tasks import JobType
 from app.api.schemas.uploads import FileRole, SupportedFormat
 from app.infrastructure.db.models.artifact import Artifact
 from app.infrastructure.db.models.event import ExecutionEvent
-from app.infrastructure.db.models.job import Job, ValidationResult
+from app.infrastructure.db.models.job import Job, JobAttempt, ValidationResult
 from app.infrastructure.db.models.task import Clarification, Message, TaskTurn
 from app.infrastructure.db.models.upload import UploadedFile
 from app.infrastructure.model_gateway import FakeModelGateway, ModelOperation
@@ -37,6 +37,7 @@ from app.scheduling.plan import (
     PlanOutput,
 )
 from app.scheduling.validation import validate_plan
+from app.worker.executor import JobExecutionRequest
 from app.worker.lease import LeaseManager
 from app.worker.read_executor import ReadJobExecutor
 from app.worker.runner import WorkerRunner
@@ -298,12 +299,103 @@ def scenario_generation_spec() -> None:
         print(f"空章节规格  : 拒绝 {exc.code.value}")
 
 
+def scenario_degenerate_inputs() -> None:
+    banner("⑥ T21 退化输入：空文件/仅表头转警告，非法编码直接失败且无副作用")
+    cases = (
+        ("空 TXT", "empty.txt", "txt", b"   \n\n"),
+        ("仅表头 CSV", "header.csv", "csv", b"department,amount\n"),
+        ("非法编码", "broken.txt", "txt", b"\xff\xff\xff"),
+    )
+    for label, name, file_format, body in cases:
+        with tempfile.TemporaryDirectory() as tmp:
+            database = prepare_database(Path(tmp))
+            data_dir = database.settings.data_dir
+            task_id, turn_id, file_ids = create_task_with_turn(
+                database.sessions,
+                instruction="读取文件",
+                files=[(name, file_format, {})],
+            )
+            file_id = str(file_ids[name])
+            digest = hashlib.sha256(body).hexdigest()
+            with database.sessions() as session:
+                uploaded = session.get(UploadedFile, file_id)
+                assert uploaded is not None
+                stored_name = uploaded.stored_name
+                uploaded.sha256 = digest
+                session.commit()
+            target = data_dir / stored_name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(body)
+
+            with database.sessions() as session:
+                job = Job(
+                    task_id=task_id,
+                    turn_id=turn_id,
+                    plan_index=0,
+                    job_type="read",
+                    goal="读取文件",
+                    status="planned",
+                    dependency_state="ready",
+                    execution_spec_json={"plan_job_id": "read-1"},
+                )
+                session.add(job)
+                session.flush()
+                attempt = JobAttempt(job_id=job.id, attempt_no=1, status="running")
+                session.add(attempt)
+                session.commit()
+                job_id, attempt_id = job.id, attempt.id
+
+            executor = ReadJobExecutor(
+                session_factory=database.sessions,
+                clock=fixed_clock(),
+                data_dir=data_dir,
+            )
+            outcome = asyncio.run(
+                executor.execute(
+                    JobExecutionRequest(
+                        task_id=task_id,
+                        turn_id=turn_id,
+                        job_id=job_id,
+                        plan_job_id="read-1",
+                        job_type="read",
+                        goal="读取文件",
+                        artifact_slot=None,
+                        target_format=None,
+                        execution_spec={},
+                        attempt_id=attempt_id,
+                        attempt_no=1,
+                        frozen_inputs=(("upload", file_id, "source_file", digest),),
+                    ),
+                ),
+            )
+            with database.sessions() as session:
+                answer = session.scalars(
+                    select(Message).where(
+                        Message.task_id == task_id,
+                        Message.role == "assistant",
+                    ),
+                ).all()
+                validations = session.scalars(
+                    select(ValidationResult).where(ValidationResult.task_id == task_id),
+                ).all()
+            locators = (
+                answer[0].metadata_json["evidence"]["citations"] if answer else []
+            )
+            codes = outcome.warning_codes or outcome.error_code
+            print(
+                f"{label:<10}: status={outcome.status:<8} codes={codes}"
+                f" | 定位数={len(locators)} | 验证记录={len(validations)}"
+                f" | 回答={'有' if answer else '无'}",
+            )
+
+
 def main() -> None:
     scenario_read_and_answer()
     scenario_ambiguity_gate()
     scenario_lease_recovery()
     scenario_dag_limits()
     scenario_generation_spec()
+    scenario_degenerate_inputs()
     print(f"\n{LINE}\n全部场景执行完毕\n{LINE}")
 
 

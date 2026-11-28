@@ -672,3 +672,53 @@ async def test_read_task_end_to_end_publishes_answer_but_no_artifact(
     for expected in ("tool.started", "tool.finished", "validation.finished"):
         assert expected in types
     assert types[-2:] == ["turn.finished", "task.finished"]
+
+
+@pytest.mark.asyncio
+async def test_empty_input_read_ends_as_warning_not_success(tmp_path: Path) -> None:
+    """A warning Job must surface as a warning task, never as a clean success."""
+
+    database = prepare_database(tmp_path)
+    clock = fixed_clock()
+    task_id, _, file_ids = create_task_with_turn(
+        database.sessions,
+        instruction="读取 notes.txt 并总结要点",
+        files=[("notes.txt", "txt", {})],
+    )
+    body = b"\n\n"
+    data_dir = database.settings.data_dir
+    with database.sessions() as session:
+        uploaded = session.get(UploadedFile, str(file_ids["notes.txt"]))
+        assert uploaded is not None
+        stored_name = uploaded.stored_name
+        uploaded.sha256 = hashlib.sha256(body).hexdigest()
+        session.commit()
+    target = data_dir / stored_name
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(body)
+
+    gateway = FakeModelGateway(
+        responses={
+            ModelOperation.UNDERSTAND: intent_payload(
+                file_ids=(file_ids["notes.txt"],),
+            ),
+        },
+    )
+    executor = ReadJobExecutor(
+        session_factory=database.sessions,
+        clock=clock,
+        data_dir=data_dir,
+    )
+
+    result = await _runner(database, clock, gateway, executor=executor).run_once()
+
+    assert result.turn_status is TurnStatus.WARNING
+    assert result.task_status is TaskStatus.WARNING
+    with database.sessions() as session:
+        job = session.scalars(select(Job).where(Job.task_id == task_id)).one()
+        artifacts = session.scalars(
+            select(Artifact).where(Artifact.task_id == task_id),
+        ).all()
+    assert job.status == JobStatus.WARNING.value
+    assert job.warning_codes_json == ["EMPTY_DOCUMENT"]
+    assert artifacts == []

@@ -60,9 +60,16 @@ class SourceCitation:
 
 @dataclass(frozen=True, slots=True)
 class ReadExtraction:
+    """One file's answer fragment plus the warnings it earned.
+
+    A degenerate but readable file (empty text, header-only table) is reported as
+    a warning rather than a silent success: an answer must never cite a locator
+    that does not exist.
+    """
+
     summary: str
     citations: tuple[SourceCitation, ...]
-    evidence: dict[str, object]
+    warnings: tuple[str, ...] = ()
 
 
 class ReadJobExecutor:
@@ -96,17 +103,19 @@ class ReadJobExecutor:
         self._emit_tool_started(request)
         citations: list[SourceCitation] = []
         blocks: list[str] = []
+        warnings: list[str] = []
         for upload, frozen_digest in uploads:
             extracted = self._extract(upload, frozen_digest)
             if isinstance(extracted, JobExecutionOutcome):
                 return extracted
-            summary, found = extracted
-            blocks.append(summary)
-            citations.extend(found)
+            blocks.append(extracted.summary)
+            citations.extend(extracted.citations)
+            warnings.extend(extracted.warnings)
 
         answer = "\n\n".join(blocks)
         duration_ms = int((time.perf_counter() - started) * 1000)
         evidence: dict[str, object] = {
+            "warnings": sorted(set(warnings)),
             "citations": [
                 {
                     "file_name": citation.file_name,
@@ -118,10 +127,22 @@ class ReadJobExecutor:
             "source_count": len(uploads),
             "answer_length": len(answer),
         }
-        self._persist_answer_and_validation(request, answer, evidence, duration_ms)
-        return JobExecutionOutcome.succeeded(
-            f"已读取 {len(uploads)} 个文件并给出带来源定位的回答",
+        status = "warning" if warnings else "succeeded"
+        self._persist_answer_and_validation(
+            request,
+            answer,
+            evidence,
+            duration_ms,
+            status=status,
         )
+        summary = (
+            f"已读取 {len(uploads)} 个文件，带 {len(set(warnings))} 条警告"
+            if warnings
+            else f"已读取 {len(uploads)} 个文件并给出带来源定位的回答"
+        )
+        if warnings:
+            return JobExecutionOutcome.warning(summary, *sorted(set(warnings)))
+        return JobExecutionOutcome.succeeded(summary)
 
     # ------------------------------------------------------------- inputs
 
@@ -185,7 +206,7 @@ class ReadJobExecutor:
         self,
         upload: UploadedFile,
         frozen_digest: str,
-    ) -> tuple[str, list[SourceCitation]] | JobExecutionOutcome:
+    ) -> ReadExtraction | JobExecutionOutcome:
         if upload.format not in SUPPORTED_READ_FORMATS:
             return JobExecutionOutcome.failed(
                 ErrorCode.UNSUPPORTED_FILE_TYPE.value,
@@ -231,6 +252,8 @@ class ReadJobExecutor:
         answer: str,
         evidence: dict[str, object],
         duration_ms: int,
+        *,
+        status: str,
     ) -> None:
         now = self._clock.now()
         with self._session_factory() as session:
@@ -256,9 +279,13 @@ class ReadJobExecutor:
                     job_attempt_id=request.attempt_id,
                     artifact_id=None,
                     validator=READ_VALIDATOR,
-                    status="passed",
-                    severity="info",
-                    summary="读取结果包含来源定位，未生成任何产物",
+                    status="warning" if status == "warning" else "passed",
+                    severity="warning" if status == "warning" else "info",
+                    summary=(
+                        "读取结果包含来源定位，但存在需要复核的空内容"
+                        if status == "warning"
+                        else "读取结果包含来源定位，未生成任何产物"
+                    ),
                     evidence_json=evidence,
                     created_at=now,
                 ),
@@ -269,11 +296,11 @@ class ReadJobExecutor:
                 turn_id=request.turn_id,
                 job_id=request.job_id,
                 event_type="tool.finished",
-                severity="success",
-                message="文档读取完成",
+                severity="warning" if status == "warning" else "success",
+                message="文档读取完成" if status != "warning" else "文档读取完成但有警告",
                 data=ToolFinishedEventData(
                     tool_name=READ_TOOL_NAME,
-                    status="succeeded",
+                    status="warning" if status == "warning" else "succeeded",
                     duration_ms=duration_ms,
                 ),
                 created_at=now,
@@ -284,23 +311,33 @@ class ReadJobExecutor:
                 turn_id=request.turn_id,
                 job_id=request.job_id,
                 event_type="validation.finished",
-                severity="success",
-                message="读取验证通过",
+                severity="warning" if status == "warning" else "success",
+                message="读取验证通过" if status != "warning" else "读取验证有警告",
                 data=ValidationFinishedEventData(
                     validator=READ_VALIDATOR,
-                    status="passed",
+                    status="warning" if status == "warning" else "passed",
                 ),
                 created_at=now,
             )
             session.commit()
 
 
-def _describe_text(
-    file_name: str,
-    data: bytes,
-) -> tuple[str, list[SourceCitation]]:
+EMPTY_DOCUMENT = "EMPTY_DOCUMENT"
+EMPTY_DATASET = "EMPTY_DATASET"
+
+
+def _describe_text(file_name: str, data: bytes) -> ReadExtraction:
     decoded = decode_text(data)
     document = parse_text_document(decoded.text)
+    if not document.lines or not document.text.strip():
+        return ReadExtraction(
+            summary=(
+                f"《{file_name}》是空文本文件"
+                f"（0 行、0 字符，编码 {decoded.encoding}），没有可引用的内容。"
+            ),
+            citations=(),
+            warnings=(EMPTY_DOCUMENT,),
+        )
     excerpt = document.lines[:EXCERPT_LINES]
     last_line = excerpt[-1].number if excerpt else 1
     body = "\n".join(line.text for line in excerpt)
@@ -313,14 +350,20 @@ def _describe_text(
         f"《{file_name}》{citation.detail}（编码 {decoded.encoding}）。\n"
         f"[{file_name} {citation.locator}]\n{body}"
     )
-    return summary, [citation]
+    return ReadExtraction(summary=summary, citations=(citation,))
 
 
-def _describe_csv(
-    file_name: str,
-    document: CsvDocument,
-) -> tuple[str, list[SourceCitation]]:
+def _describe_csv(file_name: str, document: CsvDocument) -> ReadExtraction:
     header = "、".join(document.column_names) or "（无表头）"
+    if not document.records:
+        return ReadExtraction(
+            summary=(
+                f"《{file_name}》只有表头（列 {header}），没有数据记录，"
+                "无法给出统计或结论。"
+            ),
+            citations=(),
+            warnings=(EMPTY_DATASET,),
+        )
     records = document.records[:EXCERPT_RECORDS]
     rows = [" | ".join(record.values) for record in records]
     last_line = records[-1].line_end if records else 1
@@ -336,4 +379,4 @@ def _describe_csv(
         f"《{file_name}》{citation.detail}。\n"
         f"[{file_name} {citation.locator}]\n" + "\n".join(rows)
     )
-    return summary, [citation]
+    return ReadExtraction(summary=summary, citations=(citation,))
