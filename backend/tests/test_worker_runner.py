@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+from datetime import timedelta
 from pathlib import Path
 from uuid import UUID
 
@@ -24,9 +25,9 @@ from app.infrastructure.db.models.upload import UploadedFile
 from app.infrastructure.model_gateway import FakeModelGateway, ModelOperation
 from app.scheduling.aggregation import aggregate_turn_status
 from app.worker.executor import JobExecutionOutcome, JobExecutionRequest
-from app.worker.lease import LeaseManager
+from app.worker.lease import ClaimedTask, LeaseManager
 from app.worker.read_executor import ReadJobExecutor
-from app.worker.runner import WorkerRunner
+from app.worker.runner import ReadyJob, WorkerRunner
 from sqlalchemy import select
 
 from backend.tests.support.agent_fixtures import (
@@ -121,6 +122,70 @@ def test_aggregation_does_not_finalize_mixed_job_statuses() -> None:
         )
         is TurnStatus.WAITING_DEPENDENCY
     )
+
+
+def test_open_attempt_uses_persisted_max_after_previous_crash(
+    tmp_path: Path,
+) -> None:
+    database = prepare_database(tmp_path)
+    clock = fixed_clock()
+    task_id, turn_id, _ = create_task_with_turn(database.sessions)
+    with database.sessions() as session:
+        job = Job(
+            task_id=task_id,
+            turn_id=turn_id,
+            plan_index=0,
+            job_type="read",
+            goal="Read the file",
+            status="planned",
+            dependency_state="ready",
+            execution_spec_json={"plan_job_id": "read-1"},
+        )
+        session.add(job)
+        session.flush()
+        session.add(
+            JobAttempt(
+                job_id=job.id,
+                attempt_no=1,
+                status="interrupted",
+            ),
+        )
+        session.commit()
+        job_id = job.id
+
+    runner = _runner(database, clock, FakeModelGateway(responses={}))
+    claimed = ClaimedTask(
+        task_id=task_id,
+        turn_id=turn_id,
+        worker_id="worker-test",
+        lease_expires_at=clock.now() + timedelta(seconds=60),
+    )
+    ready = ReadyJob(
+        job_row_id=job_id,
+        turn_id=turn_id,
+        plan_job_id="read-1",
+        job_type="read",
+        goal="Read the file",
+        artifact_slot=None,
+        target_format=None,
+        execution_spec={"plan_job_id": "read-1"},
+        attempt_count=0,
+    )
+
+    attempt_id, attempt_no = runner._open_attempt(claimed, ready)
+
+    assert attempt_no == 2
+    with database.sessions() as session:
+        attempt = session.get(JobAttempt, attempt_id)
+        job = session.get(Job, job_id)
+        attempt_numbers = session.scalars(
+            select(JobAttempt.attempt_no)
+            .where(JobAttempt.job_id == job_id)
+            .order_by(JobAttempt.attempt_no),
+        ).all()
+    assert attempt is not None and attempt.attempt_no == 2
+    assert job is not None and job.attempt_count == 2
+    assert list(attempt_numbers) == [1, 2]
 
 
 @pytest.mark.asyncio

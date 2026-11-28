@@ -14,6 +14,8 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import tempfile
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 from app.agent.intent import Intent
@@ -44,6 +46,7 @@ from app.worker.runner import WorkerRunner
 from sqlalchemy import select
 
 from backend.tests.support.agent_fixtures import (
+    TestDatabase,
     clarification_payload,
     create_task_with_turn,
     fixed_clock,
@@ -54,6 +57,16 @@ from backend.tests.support.agent_fixtures import (
 
 LINE = "=" * 68
 LEASE_SECONDS_OVERDUE = 120
+
+
+@contextmanager
+def temporary_database() -> Iterator[TestDatabase]:
+    with tempfile.TemporaryDirectory() as tmp:
+        database = prepare_database(Path(tmp))
+        try:
+            yield database
+        finally:
+            database.engine.dispose()
 
 
 def banner(title: str) -> None:
@@ -73,8 +86,7 @@ def event_types(database, task_id: str) -> list[str]:
 
 def scenario_read_and_answer() -> None:
     banner("① T21 + T19：读取任务 → Worker 领取 → 回答带定位 → 不产生产物")
-    with tempfile.TemporaryDirectory() as tmp:
-        database = prepare_database(Path(tmp))
+    with temporary_database() as database:
         clock = fixed_clock()
         task_id, _turn_id, file_ids = create_task_with_turn(
             database.sessions,
@@ -139,8 +151,7 @@ def scenario_read_and_answer() -> None:
 
 def scenario_ambiguity_gate() -> None:
     banner("② T17 歧义门禁：模型要求澄清 → 任务停在 awaiting_clarification")
-    with tempfile.TemporaryDirectory() as tmp:
-        database = prepare_database(Path(tmp))
+    with temporary_database() as database:
         clock = fixed_clock()
         task_id, turn_id, file_ids = create_task_with_turn(
             database.sessions,
@@ -183,8 +194,7 @@ def scenario_ambiguity_gate() -> None:
 
 def scenario_lease_recovery() -> None:
     banner("③ T19 租约恢复：Worker 崩溃 → 租约过期 → 任务转 interrupted")
-    with tempfile.TemporaryDirectory() as tmp:
-        database = prepare_database(Path(tmp))
+    with temporary_database() as database:
         clock = fixed_clock()
         task_id, turn_id, _file_ids = create_task_with_turn(database.sessions)
         crashed = LeaseManager(database.sessions, clock, worker_id="w-crashed")
@@ -307,8 +317,7 @@ def scenario_degenerate_inputs() -> None:
         ("非法编码", "broken.txt", "txt", b"\xff\xff\xff"),
     )
     for label, name, file_format, body in cases:
-        with tempfile.TemporaryDirectory() as tmp:
-            database = prepare_database(Path(tmp))
+        with temporary_database() as database:
             data_dir = database.settings.data_dir
             task_id, turn_id, file_ids = create_task_with_turn(
                 database.sessions,

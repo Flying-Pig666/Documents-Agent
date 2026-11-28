@@ -8,14 +8,20 @@ source locators, and a read Job publishes no artifact.
 from __future__ import annotations
 
 import hashlib
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import pytest
 from app.api.schemas.events import ExecutionEvent
 from app.infrastructure.db.models.artifact import Artifact
 from app.infrastructure.db.models.event import ExecutionEvent as EventRow
-from app.infrastructure.db.models.job import Job, JobAttempt, JobInput, ValidationResult
+from app.infrastructure.db.models.job import (
+    Job,
+    JobAttempt,
+    JobInput,
+    ToolInvocation,
+    ValidationResult,
+)
 from app.infrastructure.db.models.task import Message
 from app.infrastructure.db.models.upload import UploadedFile
 from app.infrastructure.db.time import as_utc
@@ -168,6 +174,27 @@ async def test_txt_read_produces_answer_with_locators_and_no_artifact(
 
 
 @pytest.mark.asyncio
+async def test_txt_read_answers_the_requested_line(tmp_path: Path) -> None:
+    database = prepare_database(tmp_path)
+    body = "\n".join(f"line {number}: value {number}" for number in range(1, 11)) + "\n"
+    seeded = _seed(database, name="notes.txt", file_format="txt", body=body.encode())
+
+    outcome = await _executor(database).execute(
+        replace(_request(seeded), goal="What is line 8?"),
+    )
+
+    assert outcome.status == "succeeded"
+    with database.sessions() as session:
+        message = session.scalars(
+            select(Message).where(Message.task_id == seeded.task_id),
+        ).one()
+    assert "line 8: value 8" in message.content
+    assert "line 1: value 1" not in message.content
+    citation = message.metadata_json["evidence"]["citations"][0]
+    assert citation["locator"] == "line:8"
+
+
+@pytest.mark.asyncio
 async def test_csv_read_reports_dialect_columns_and_records(tmp_path: Path) -> None:
     database = prepare_database(tmp_path)
     seeded = _seed(database, name="sales.csv", file_format="csv", body=CSV_BODY.encode())
@@ -182,6 +209,26 @@ async def test_csv_read_reports_dialect_columns_and_records(tmp_path: Path) -> N
     assert "部门" in message.content
     assert "2 行记录" in message.content
     assert "[sales.csv line:1-" in message.content
+
+
+@pytest.mark.asyncio
+async def test_csv_read_answers_the_requested_physical_line(tmp_path: Path) -> None:
+    database = prepare_database(tmp_path)
+    seeded = _seed(database, name="sales.csv", file_format="csv", body=CSV_BODY.encode())
+
+    outcome = await _executor(database).execute(
+        replace(_request(seeded), goal="What is line 3?"),
+    )
+
+    assert outcome.status == "succeeded"
+    with database.sessions() as session:
+        message = session.scalars(
+            select(Message).where(Message.task_id == seeded.task_id),
+        ).one()
+    assert "部门: 市场部 | 金额: 800" in message.content
+    assert "销售部" not in message.content
+    citation = message.metadata_json["evidence"]["citations"][0]
+    assert citation["locator"] == "line:3"
 
 
 @pytest.mark.asyncio
@@ -201,7 +248,30 @@ async def test_hash_mismatch_blocks_the_read(tmp_path: Path) -> None:
     assert outcome.error_code == "JOB_INPUT_UNAVAILABLE"
     with database.sessions() as session:
         assert session.scalars(select(Message)).all() == []
-        assert session.scalars(select(ValidationResult)).all() == []
+        validation = session.scalars(select(ValidationResult)).one()
+        invocation = session.scalars(select(ToolInvocation)).one()
+        job = session.get(Job, seeded.job_id)
+        attempt = session.get(JobAttempt, seeded.attempt_id)
+        event_types = list(
+            session.scalars(
+                select(EventRow.type)
+                .where(EventRow.task_id == seeded.task_id)
+                .order_by(EventRow.id.asc()),
+            ).all(),
+        )
+    assert validation.status == "failed"
+    assert validation.severity == "error"
+    assert validation.job_attempt_id == seeded.attempt_id
+    assert validation.artifact_id is None
+    assert invocation.status == "failed"
+    assert invocation.result_json["error_code"] == "JOB_INPUT_UNAVAILABLE"
+    assert job is not None and job.tool_call_count == 1
+    assert attempt is not None and attempt.tool_call_count == 1
+    assert event_types == [
+        "tool.started",
+        "tool.finished",
+        "validation.finished",
+    ]
 
 
 @pytest.mark.asyncio
@@ -242,6 +312,18 @@ async def test_read_emits_tool_and_validation_events(tmp_path: Path) -> None:
         "tool.finished",
         "validation.finished",
     ]
+
+    with database.sessions() as session:
+        invocation = session.scalars(select(ToolInvocation)).one()
+        job = session.get(Job, seeded.job_id)
+        attempt = session.get(JobAttempt, seeded.attempt_id)
+    assert invocation.tool_name == "document.read"
+    assert invocation.tool_version == 1
+    assert invocation.attempt == 1
+    assert invocation.status == "succeeded"
+    assert invocation.duration_ms >= 0
+    assert job is not None and job.tool_call_count == 1
+    assert attempt is not None and attempt.tool_call_count == 1
 
 
 def _as_event(row: EventRow) -> dict[str, object]:
@@ -320,4 +402,8 @@ async def test_undecodable_bytes_fail_without_side_effects(tmp_path: Path) -> No
     assert outcome.error_code == "INVALID_TEXT_ENCODING"
     with database.sessions() as session:
         assert session.scalars(select(Message)).all() == []
-        assert session.scalars(select(ValidationResult)).all() == []
+        validation = session.scalars(select(ValidationResult)).one()
+        invocation = session.scalars(select(ToolInvocation)).one()
+    assert validation.status == "failed"
+    assert invocation.status == "failed"
+    assert invocation.result_json["error_code"] == "INVALID_TEXT_ENCODING"

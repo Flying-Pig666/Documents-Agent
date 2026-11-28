@@ -51,6 +51,49 @@ def test_valid_spec_is_parsed() -> None:
     assert len(spec.sections) == 1
 
 
+def test_design_document_generation_spec_is_accepted() -> None:
+    spec = parse_generation_spec(
+        cast(
+            "dict[str, Any]",
+            {
+                "target_format": "docx",
+                "title": "Quarterly business review",
+                "source_refs": ["summary-1", "image-1"],
+                "structure": {
+                    "sections": [
+                        {
+                            "heading": "Overview",
+                            "required_facts": ["Revenue grew 12%"],
+                        },
+                    ],
+                    "tables": [],
+                    "slides": None,
+                },
+                "images": [
+                    {
+                        "source_ref": "image-1",
+                        "placement": "after_overview",
+                    },
+                ],
+                "theme": {"name": "plain_business"},
+                "constraints": ["At most 8 pages", "Cite numeric sources"],
+                "verification_assertions": [
+                    "All source numbers are traceable",
+                    "No placeholder text remains",
+                ],
+            },
+        ),
+    )
+
+    assert spec.source_refs == ["summary-1", "image-1"]
+    assert spec.structure.sections[0].required_facts == ["Revenue grew 12%"]
+    assert spec.structure.tables == []
+    assert spec.structure.slides is None
+    assert spec.images[0]["source_ref"] == "image-1"
+    assert spec.theme.name == "plain_business"
+    assert spec.constraints == ["At most 8 pages", "Cite numeric sources"]
+
+
 def test_missing_structure_is_rejected() -> None:
     with pytest.raises(PlanValidationError) as excinfo:
         parse_generation_spec(None)
@@ -99,6 +142,19 @@ def test_section_without_content_is_rejected() -> None:
         )
 
     assert excinfo.value.code is ErrorCode.GENERATION_SPEC_INVALID
+
+
+def test_blank_bullet_is_rejected_as_missing_section_content() -> None:
+    with pytest.raises(PlanValidationError) as excinfo:
+        parse_generation_spec(
+            cast(
+                "dict[str, Any]",
+                _spec(sections=[{"heading": "Summary", "bullets": [""]}]),
+            ),
+        )
+
+    assert excinfo.value.code is ErrorCode.GENERATION_SPEC_INVALID
+    assert excinfo.value.details["problems"]
 
 
 def test_unbuildable_target_format_is_rejected() -> None:
@@ -157,8 +213,48 @@ def test_pdf_target_splits_into_generate_then_convert() -> None:
     convert = plan.dag.by_id()["convert-1"]
     assert generate.output is not None
     assert generate.output.format is SupportedFormat.DOCX
+    generation_spec = generate.operation.arguments["generation_spec"]
+    assert isinstance(generation_spec, dict)
+    assert generation_spec["target_format"] == "docx"
+    assert generate.operation.arguments["requested_target_format"] == "pdf"
     assert convert.output is not None
     assert convert.output.format is SupportedFormat.PDF
+
+
+def test_multiple_generation_outputs_create_independent_jobs() -> None:
+    payload = intent_payload(
+        task_kinds=("generate_from_scratch",),
+        outputs=[
+            {"label": "Report DOCX", "format": "docx"},
+            {"label": "Report XLSX", "format": "xlsx"},
+            {"label": "Report PDF", "format": "pdf"},
+        ],
+        generation={
+            "requested": True,
+            "source_file_ids": [],
+            "structure": _spec(target_format="docx"),
+        },
+    )
+
+    plan = _compile(payload)
+    jobs = plan.dag.jobs
+    generated = [job for job in jobs if job.job_type is JobType.GENERATE_FROM_SCRATCH]
+    converted = [job for job in jobs if job.job_type is JobType.CONVERT]
+
+    assert plan.order == ("generate-1", "generate-2", "generate-3", "convert-3")
+    assert [job.output.format for job in generated if job.output is not None] == [
+        SupportedFormat.DOCX,
+        SupportedFormat.XLSX,
+        SupportedFormat.DOCX,
+    ]
+    assert [job.operation.arguments["output_label"] for job in generated] == [
+        "Report DOCX",
+        "Report XLSX",
+        "Report PDF",
+    ]
+    assert len(converted) == 1
+    assert converted[0].output is not None
+    assert converted[0].output.format is SupportedFormat.PDF
 
 
 def test_spec_and_output_format_must_agree() -> None:
