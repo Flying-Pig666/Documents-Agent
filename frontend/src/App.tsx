@@ -34,6 +34,10 @@ import { TaskStatusLabel } from './features/tasks/taskStatus';
 import { FileDock } from './features/uploads/FileDock';
 import type { UploadItem } from './features/uploads/FileDockItem';
 import { getTaskDetail } from './lib/api/client';
+import {
+  TASK_EVENT_QUERY_KEYS,
+} from './lib/sse/taskEvents';
+import { useTaskEvents } from './lib/sse/useTaskEvents';
 
 const VIEW_OPTIONS: { label: string; value: WorkspaceView }[] = [
   { label: '对话', value: 'conversation' },
@@ -59,9 +63,18 @@ const VIEW_CONTENT: Record<
   },
 };
 
+const EVENT_CONNECTION_LABELS = {
+  idle: '未连接',
+  connecting: '正在连接',
+  live: '实时同步',
+  reconnecting: '正在重连',
+  unavailable: '实时同步不可用',
+} as const;
+
 function WorkspacePage({ taskId }: { taskId?: string }) {
   const activeView = useShellStore((state) => state.activeView);
   const setActiveView = useShellStore((state) => state.setActiveView);
+  const eventConnection = useTaskEvents(taskId);
   const content = VIEW_CONTENT[activeView];
   const [uploadIds, setUploadIds] = useState<string[]>([]);
   const uploadItemsChanged = useCallback((items: UploadItem[]) => {
@@ -76,7 +89,7 @@ function WorkspacePage({ taskId }: { taskId?: string }) {
     );
   }, []);
   const taskQuery = useQuery({
-    queryKey: ['task', taskId],
+    queryKey: TASK_EVENT_QUERY_KEYS.detail(taskId ?? ''),
     queryFn: () => getTaskDetail(taskId!),
     enabled: Boolean(taskId),
   });
@@ -94,6 +107,19 @@ function WorkspacePage({ taskId }: { taskId?: string }) {
               <span className="task-header-status">
                 <TaskStatusLabel status={taskQuery.data.status} />
               </span>
+            ) : null}
+            {taskId ? (
+              <Tag
+                color={
+                  eventConnection === 'live'
+                    ? 'green'
+                    : eventConnection === 'reconnecting'
+                      ? 'orange'
+                      : 'default'
+                }
+              >
+                {EVENT_CONNECTION_LABELS[eventConnection]}
+              </Tag>
             ) : null}
             <Tag color="blue">本地工作台</Tag>
             <Segmented
