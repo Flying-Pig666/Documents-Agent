@@ -1,0 +1,512 @@
+"""Deterministic Plan Compiler: ``Intent`` -> validated Job DAG.
+
+The compiler never asks a model for a plan. It maps the structured intent onto
+the rules in ``Design.md`` 5.4 so the same intent always yields the same plan,
+the same job ids and the same artifact slots.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from dataclasses import dataclass
+from uuid import UUID
+
+from app.agent.intent import ConversionTarget, Intent, IntentOutput
+from app.agent.roles import FileProfile
+from app.api.errors import ErrorCode
+from app.api.schemas.tasks import JobType, TaskKind
+from app.api.schemas.uploads import FileRole, SupportedFormat
+from app.scheduling.capabilities import (
+    COMPOSE_TOOL,
+    CONVERT_TOOL,
+    EDIT_TOOL,
+    GENERATE_TOOL,
+    READ_TOOL,
+    TEMPLATE_TOOL,
+    CapabilityDirectory,
+)
+from app.scheduling.errors import ClarificationRequired, PlanValidationError
+from app.scheduling.plan import (
+    JobDag,
+    PlanInputRef,
+    PlanJob,
+    PlanLimits,
+    PlanOperation,
+    PlanOutput,
+)
+from app.scheduling.validation import ValidatedPlan, validate_plan
+
+# Design 5.4 item 6: PDF is always produced by a follow-up conversion job.
+DIRECT_GENERATION_FORMATS = frozenset(
+    {
+        SupportedFormat.DOCX,
+        SupportedFormat.XLSX,
+        SupportedFormat.PPTX,
+        SupportedFormat.MD,
+        SupportedFormat.TXT,
+        SupportedFormat.CSV,
+    },
+)
+PDF_SPLIT_SOURCE = SupportedFormat.DOCX
+
+_DEFAULT_VERIFICATION: dict[JobType, tuple[str, ...]] = {
+    JobType.READ: ("回答必须包含来源定位",),
+    JobType.EDIT: ("产物可重新打开", "未要求修改的对象保持不变"),
+    JobType.CONVERT: ("产物可重新打开", "转换对与源产物哈希一致"),
+    JobType.TEMPLATE_GENERATE: ("产物无未解析占位符", "原模板保持不变"),
+    JobType.GENERATE_FROM_SCRATCH: ("产物可重新打开", "必需结构存在"),
+    JobType.IMAGE_COMPOSE: ("结果组顺序与输入顺序一致",),
+}
+
+
+@dataclass(frozen=True, slots=True)
+class CompileInput:
+    """Everything the compiler is allowed to look at."""
+
+    intent: Intent
+    files: tuple[FileProfile, ...]
+    roles: Mapping[UUID, FileRole]
+
+
+class PlanCompiler:
+    def __init__(
+        self,
+        *,
+        capabilities: CapabilityDirectory,
+        limits: PlanLimits | None = None,
+    ) -> None:
+        self._capabilities = capabilities
+        self._limits = limits or PlanLimits()
+
+    def compile(self, request: CompileInput) -> ValidatedPlan:
+        intent = request.intent
+        if intent.clarification.required:
+            raise ClarificationRequired(
+                intent.clarification.question or "任务需要用户补充信息",
+                details={
+                    "options": [
+                        answer.model_dump(mode="json")
+                        for answer in intent.clarification.suggested_answers
+                    ],
+                },
+            )
+
+        jobs = self._build_jobs(request)
+        if not jobs:
+            raise PlanValidationError(
+                ErrorCode.VALIDATION_FAILED,
+                "当前意图无法编译出任何 Job",
+                details={"task_kinds": [kind.value for kind in intent.task_kinds]},
+            )
+        return validate_plan(
+            JobDag(jobs=jobs),
+            limits=self._limits,
+            capabilities=self._capabilities,
+        )
+
+    def _build_jobs(self, request: CompileInput) -> list[PlanJob]:
+        kinds = set(request.intent.task_kinds)
+        jobs: list[PlanJob] = []
+
+        read_job = self._read_job(request, kinds)
+        if read_job is not None:
+            jobs.append(read_job)
+
+        # A read job produces an answer, not an artifact, so no delivery job
+        # depends on it; every delivery job starts from its own declared inputs.
+        delivery_previous: str | None = None
+
+        edit_job = self._edit_job(request, kinds, delivery_previous)
+        if edit_job is not None:
+            jobs.append(edit_job)
+            delivery_previous = edit_job.job_id
+
+        template_job = self._template_job(request, kinds, delivery_previous)
+        if template_job is not None:
+            jobs.append(template_job)
+            delivery_previous = template_job.job_id
+
+        generate_jobs, delivery_previous = self._generate_jobs(
+            request,
+            kinds,
+            delivery_previous,
+        )
+        jobs.extend(generate_jobs)
+
+        compose_job = self._compose_job(request, kinds, delivery_previous)
+        if compose_job is not None:
+            jobs.append(compose_job)
+            delivery_previous = compose_job.job_id
+
+        jobs.extend(self._conversion_jobs(request, delivery_previous))
+        return jobs
+
+    # ------------------------------------------------------------------ jobs
+
+    def _read_job(self, request: CompileInput, kinds: set[TaskKind]) -> PlanJob | None:
+        if TaskKind.READ not in kinds:
+            return None
+        if not request.files:
+            raise PlanValidationError(
+                ErrorCode.JOB_INPUT_UNAVAILABLE,
+                "读取任务需要至少一个输入文件",
+                details={"file_count": 0},
+            )
+        return PlanJob(
+            job_id="read-1",
+            job_type=JobType.READ,
+            goal=request.intent.goal,
+            input_refs=self._uploaded_refs(request, request.files),
+            depends_on=[],
+            output=None,
+            operation=PlanOperation(
+                tool=READ_TOOL,
+                arguments={"deliverable": False},
+                expected_effect="产出带来源定位的回答或提取结论",
+            ),
+            verification_checks=list(_DEFAULT_VERIFICATION[JobType.READ]),
+        )
+
+    def _edit_job(
+        self,
+        request: CompileInput,
+        kinds: set[TaskKind],
+        previous: str | None,
+    ) -> PlanJob | None:
+        if TaskKind.EDIT not in kinds:
+            return None
+        candidates = tuple(
+            profile
+            for profile in request.files
+            if request.roles[profile.file_id]
+            in {FileRole.SOURCE_FILE, FileRole.DATA_SOURCE}
+        )
+        if not candidates:
+            raise PlanValidationError(
+                ErrorCode.JOB_INPUT_UNAVAILABLE,
+                "编辑任务需要至少一个可用基准文件",
+                details={"file_count": len(request.files)},
+            )
+        output = self._output_for(request.intent, candidates)
+        return PlanJob(
+            job_id="edit-1",
+            job_type=JobType.EDIT,
+            goal=request.intent.goal,
+            input_refs=self._uploaded_refs(request, candidates),
+            depends_on=[previous] if previous is not None else [],
+            output=PlanOutput(format=output.format, artifact_slot="edit-1-output"),
+            operation=PlanOperation(
+                tool=EDIT_TOOL,
+                arguments={
+                    "output_label": output.label,
+                    "hard_constraints": list(request.intent.hard_constraints),
+                },
+                expected_effect="按用户要求修改指定区域并输出新文件",
+            ),
+            verification_checks=list(_DEFAULT_VERIFICATION[JobType.EDIT]),
+        )
+
+    def _template_job(
+        self,
+        request: CompileInput,
+        kinds: set[TaskKind],
+        previous: str | None,
+    ) -> PlanJob | None:
+        if TaskKind.TEMPLATE_GENERATE not in kinds:
+            return None
+        templates = tuple(
+            profile
+            for profile in request.files
+            if request.roles[profile.file_id] is FileRole.TEMPLATE
+        )
+        if len(templates) != 1:
+            raise PlanValidationError(
+                ErrorCode.TEMPLATE_MAPPING_REQUIRED,
+                "模板生成任务必须恰好声明一个模板文件",
+                details={"template_count": len(templates)},
+            )
+        data_sources = tuple(
+            profile
+            for profile in request.files
+            if request.roles[profile.file_id] is FileRole.DATA_SOURCE
+        )
+        output = self._output_for(request.intent, templates)
+        ordered = (*templates, *data_sources)
+        return PlanJob(
+            job_id="template-1",
+            job_type=JobType.TEMPLATE_GENERATE,
+            goal=request.intent.goal,
+            input_refs=self._uploaded_refs(request, ordered),
+            depends_on=[previous] if previous is not None else [],
+            output=PlanOutput(
+                format=output.format,
+                artifact_slot="template-1-output",
+            ),
+            operation=PlanOperation(
+                tool=TEMPLATE_TOOL,
+                arguments={
+                    "template_file_id": str(templates[0].file_id),
+                    "data_source_count": len(data_sources),
+                    "output_label": output.label,
+                },
+                expected_effect="按模板标记填入数据源并输出单一新文件",
+            ),
+            verification_checks=list(
+                _DEFAULT_VERIFICATION[JobType.TEMPLATE_GENERATE],
+            ),
+        )
+
+    def _generate_jobs(
+        self,
+        request: CompileInput,
+        kinds: set[TaskKind],
+        previous: str | None,
+    ) -> tuple[list[PlanJob], str | None]:
+        if TaskKind.GENERATE_FROM_SCRATCH not in kinds:
+            return [], previous
+        intent = request.intent
+        if intent.generation.structure is None:
+            raise PlanValidationError(
+                ErrorCode.GENERATION_SPEC_INVALID,
+                "从零生成缺少结构化生成规格",
+                details={"generation_requested": intent.generation.requested},
+            )
+        output = self._output_for(intent, request.files)
+        generation_format = (
+            PDF_SPLIT_SOURCE
+            if output.format is SupportedFormat.PDF
+            else output.format
+        )
+        if generation_format not in DIRECT_GENERATION_FORMATS:
+            raise PlanValidationError(
+                ErrorCode.GENERATION_SPEC_INVALID,
+                f"不能直接生成 {generation_format.value}，必须拆为生成加转换",
+                details={"target_format": output.format.value},
+            )
+        source_ids = set(intent.generation.source_file_ids)
+        sources = tuple(
+            profile for profile in request.files if profile.file_id in source_ids
+        )
+        jobs = [
+            PlanJob(
+                job_id="generate-1",
+                job_type=JobType.GENERATE_FROM_SCRATCH,
+                goal=intent.goal,
+                input_refs=self._uploaded_refs(request, sources),
+                depends_on=[previous] if previous is not None else [],
+                output=PlanOutput(
+                    format=generation_format,
+                    artifact_slot="generate-1-output",
+                ),
+                operation=PlanOperation(
+                    tool=GENERATE_TOOL,
+                    arguments={
+                        "structure": intent.generation.structure,
+                        "output_label": output.label,
+                    },
+                    expected_effect="按生成规格构建单一新文件",
+                ),
+                verification_checks=list(
+                    _DEFAULT_VERIFICATION[JobType.GENERATE_FROM_SCRATCH],
+                ),
+            ),
+        ]
+        latest = "generate-1"
+        if output.format is SupportedFormat.PDF:
+            jobs.append(
+                self._convert_job(
+                    job_id="convert-1",
+                    source_format=generation_format,
+                    target_format=SupportedFormat.PDF,
+                    predecessor="generate-1",
+                    label=output.label,
+                ),
+            )
+            latest = "convert-1"
+        return jobs, latest
+
+    def _compose_job(
+        self,
+        request: CompileInput,
+        kinds: set[TaskKind],
+        previous: str | None,
+    ) -> PlanJob | None:
+        if TaskKind.IMAGE_COMPOSE not in kinds:
+            return None
+        images = tuple(
+            profile
+            for profile in request.files
+            if request.roles[profile.file_id] is FileRole.REFERENCE_IMAGE
+        )
+        if not images:
+            raise PlanValidationError(
+                ErrorCode.JOB_INPUT_UNAVAILABLE,
+                "图片合成任务需要至少一张图片",
+                details={"image_count": 0},
+            )
+        output = self._output_for(request.intent, images)
+        return PlanJob(
+            job_id="compose-1",
+            job_type=JobType.IMAGE_COMPOSE,
+            goal=request.intent.goal,
+            input_refs=self._uploaded_refs(request, images),
+            depends_on=[previous] if previous is not None else [],
+            output=PlanOutput(format=output.format, artifact_slot="compose-1-output"),
+            operation=PlanOperation(
+                tool=COMPOSE_TOOL,
+                arguments={"image_count": len(images), "output_label": output.label},
+                expected_effect="按输入顺序合成单一结果或有序结果集",
+            ),
+            verification_checks=list(_DEFAULT_VERIFICATION[JobType.IMAGE_COMPOSE]),
+        )
+
+    def _conversion_jobs(
+        self,
+        request: CompileInput,
+        previous: str | None,
+    ) -> list[PlanJob]:
+        jobs: list[PlanJob] = []
+        next_index = 2 if previous == "convert-1" else 1
+        for offset, target in enumerate(request.intent.conversion_targets):
+            job_id = f"convert-{next_index + offset}"
+            label = target.label or (
+                f"{target.source_format.value} 转 {target.target_format.value}"
+            )
+            if previous is None:
+                jobs.append(self._convert_from_uploads(job_id, target, request, label))
+            else:
+                jobs.append(
+                    self._convert_job(
+                        job_id=job_id,
+                        source_format=target.source_format,
+                        target_format=target.target_format,
+                        predecessor=previous,
+                        label=label,
+                    ),
+                )
+            previous = job_id
+        return jobs
+
+    def _convert_from_uploads(
+        self,
+        job_id: str,
+        target: ConversionTarget,
+        request: CompileInput,
+        label: str,
+    ) -> PlanJob:
+        matching = tuple(
+            profile
+            for profile in request.files
+            if profile.format is target.source_format
+        )
+        if not matching:
+            raise PlanValidationError(
+                ErrorCode.JOB_INPUT_UNAVAILABLE,
+                f"没有可转换的 {target.source_format.value} 文件",
+                details={
+                    "source_format": target.source_format.value,
+                    "target_format": target.target_format.value,
+                },
+            )
+        return PlanJob(
+            job_id=job_id,
+            job_type=JobType.CONVERT,
+            goal=f"将 {target.source_format.value} 转换为 {target.target_format.value}",
+            input_refs=self._uploaded_refs(request, matching),
+            depends_on=[],
+            output=PlanOutput(
+                format=target.target_format,
+                artifact_slot=f"{job_id}-output",
+            ),
+            operation=PlanOperation(
+                tool=CONVERT_TOOL,
+                arguments={
+                    "source_format": target.source_format.value,
+                    "target_format": target.target_format.value,
+                    "output_label": label,
+                },
+                expected_effect="输出目标格式的新文件并记录保真与损失项",
+            ),
+            verification_checks=list(_DEFAULT_VERIFICATION[JobType.CONVERT]),
+        )
+
+    def _convert_job(
+        self,
+        *,
+        job_id: str,
+        source_format: SupportedFormat,
+        target_format: SupportedFormat,
+        predecessor: str,
+        label: str,
+    ) -> PlanJob:
+        return PlanJob(
+            job_id=job_id,
+            job_type=JobType.CONVERT,
+            goal=f"将 {source_format.value} 转换为 {target_format.value}",
+            input_refs=[
+                PlanInputRef(
+                    kind="job_artifact",
+                    id=predecessor,
+                    role=FileRole.CONVERSION_INPUT,
+                    ordinal=0,
+                ),
+            ],
+            depends_on=[predecessor],
+            output=PlanOutput(
+                format=target_format,
+                artifact_slot=f"{job_id}-output",
+            ),
+            operation=PlanOperation(
+                tool=CONVERT_TOOL,
+                arguments={
+                    "source_format": source_format.value,
+                    "target_format": target_format.value,
+                    "output_label": label,
+                },
+                expected_effect="输出目标格式的新文件并记录保真与损失项",
+            ),
+            verification_checks=list(_DEFAULT_VERIFICATION[JobType.CONVERT]),
+        )
+
+    # --------------------------------------------------------------- helpers
+
+    @staticmethod
+    def _uploaded_refs(
+        request: CompileInput,
+        profiles: tuple[FileProfile, ...],
+    ) -> list[PlanInputRef]:
+        return [
+            PlanInputRef(
+                kind="uploaded_file",
+                id=str(profile.file_id),
+                role=request.roles[profile.file_id],
+                ordinal=ordinal,
+            )
+            for ordinal, profile in enumerate(profiles)
+        ]
+
+    @staticmethod
+    def _output_for(
+        intent: Intent,
+        profiles: tuple[FileProfile, ...],
+    ) -> IntentOutput:
+        if intent.outputs:
+            return intent.outputs[0]
+        if intent.conversion_targets:
+            last = intent.conversion_targets[-1]
+            return IntentOutput(
+                label=f"{last.source_format.value} 转 {last.target_format.value}",
+                format=last.target_format,
+            )
+        if profiles:
+            return IntentOutput(
+                label=profiles[0].original_name,
+                format=profiles[0].format,
+            )
+        if intent.generation.requested:
+            return IntentOutput(label="生成结果", format=SupportedFormat.DOCX)
+        raise PlanValidationError(
+            ErrorCode.VALIDATION_FAILED,
+            "交付型任务必须声明输出格式",
+            details={"task_kinds": [kind.value for kind in intent.task_kinds]},
+        )
