@@ -8,37 +8,14 @@
 | 设计基线 | `Design.md` §6.12、§9.8、§12.2~12.7、§14.4、§15.3 |
 | 文件边界 | `frontend/src/features/preview/`、`frontend/src/features/results/`、`frontend/src/styles/` |
 
-## 0. 交付方式：纯新增，不改动任何既有文件
+## 0. 交付方式：已接入工作台
 
-本分支**只新增文件**，不修改任何已有文件的任何一个字符。由此带来两处约定：
+结果区已接入 `App.tsx` 右栏，Ant Design 主题统一从 `styles/themeBridge.ts` 导出。预览查询使用
+`TASK_EVENT_QUERY_KEYS.previews(taskId)` 前缀，任务详情使用 `detail(taskId)`，SSE 触发的缓存失效会
+同时覆盖预览清单、表格分页和任务详情。
 
-1. **右栏接入是一行改动，留给 FE1 或合并时执行**（见第 1 节）。这样 PR 不触碰 `src/App.tsx`，
-   也不会与 FE1/FE2 正在改动的中栏、路由产生冲突。
-2. 因为不能改 `src/lib/api/routes.ts` 与 `src/lib/api/types.ts`（FE3/DI2 的共享契约层），
-   本模块自带两个薄适配文件，**不产生第二套契约**：
-   - `features/preview/artifactRoutes.ts`：只基于共享的 `API_BASE` 构造产物/结果组地址；
-   - `features/results/contractTypes.ts`：只把 generated schema 里已存在的模型收敛成短名字。
-
-## 1. 启用步骤（合并时由 FE1 或评审人执行）
-
-```tsx
-// frontend/src/App.tsx
-import { ResultsPanel } from './features/results/ResultsPanel';
-
-// 把 right 插槽的占位块整体替换为：
-right={<ResultsPanel taskId={taskId} />}
-```
-
-可选两步：
-
-```ts
-// A. 令牌接入 Ant Design 主题（T05）：把 src/app/theme.ts 改为
-export { appThemeFromTokens as appTheme } from '../styles/themeBridge';
-
-// B. 跟踪表：T41、T68 由「阻塞」改为「待评审」，T84 备注 FE4 已交付验收清单
-```
-
-未接入前：代码与测试均已就位，`ResultsPanel` 不会被渲染，也不影响其他模块。
+预览接口现已写入 `backend/openapi.json` 和 `frontend/src/lib/api/schema.d.ts`。前端仍保留防御式归一化，
+以隔离历史缓存、异常响应和后续兼容字段。
 
 ## 2. 交付范围
 
@@ -60,7 +37,7 @@ export { appThemeFromTokens as appTheme } from '../styles/themeBridge';
 | 单产物下载 | `GET /api/v1/artifacts/{artifact_id}/download` | 只传 UUID；文件名以服务端 `Content-Disposition` 为准（FR-DLV-007） |
 | 结果组下载 | `GET /api/v1/result-groups/{result_group_id}/download` | ZIP 内含 `manifest.json` |
 | 批量下载 | `GET /api/v1/tasks/{task_id}/archive` | 只包含允许交付的产物 |
-| 预览 | `GET /api/v1/artifacts/{artifact_id}/preview`、`.../preview/pages/{page}` | **待 BE3 T40 交付** |
+| 预览 | `GET /api/v1/artifacts/{artifact_id}/preview`、`.../preview/pages/{page}` | CSV、MD/TXT、PNG/JPEG/WebP 已实现；Office/XLSX 返回可见 404 降级 |
 
 约束落实：
 
@@ -70,12 +47,13 @@ export { appThemeFromTokens as appTheme } from '../styles/themeBridge';
   `preview` / `page_image` 内部渲染产物与 `working` 工作副本。
 - **被阻塞无伪下载**：`jobDeliveryState()` 对 `blocked` / `failed` / `interrupted` / 进行中一律不给按钮（T68 验收）。
 
-### 3.1 契约缺口（已在代码中显式降级，不猜测）
+### 3.1 契约边界与降级
 
 | 缺口 | 现状 | 前端处理 | 责任任务 |
 |---|---|---|---|
-| 预览端点 `preview` / `preview/pages/{page}` | `backend/openapi.json` 中尚不存在 | `previewTypes.ts` 按 §6.12/§9.8 声明形状并做防御式归一化；T40 合并后换成生成类型 | BE3 T40 |
-| 工作表切换 `?sheet=` | 设计未固定查询参数 | 以可选查询参数发送，服务端忽略时退化为整表分页 | BE3 T40 |
+| 预览端点 `preview` / `preview/pages/{page}` | 已导出到 OpenAPI；服务端校验产物状态、文件大小与 SHA-256，响应使用 `private, max-age=0, must-revalidate` | CSV 返回表格统计与 100 行分页；图片返回受控 PNG 缩略图和内容哈希 ETag；MD/TXT 返回结构化文本块 | BE3 T40 |
+| Office/XLSX 页面渲染 | 本分支尚无 PyMuPDF/openpyxl/Office 页面渲染依赖 | 返回 404 `ARTIFACT_NOT_AVAILABLE`，界面显示下载替代入口，不伪造页面 | BE3 T32/T33/T35 |
+| 工作表切换 `?sheet=` | CSV 只有单张逻辑表；XLSX 读取尚未接入 | 参数已保留并与查询缓存绑定；CSV 忽略，后续 XLSX 可无破坏接入 | BE3 T33/T40 |
 | 转换保真与损失项 | `ArtifactSummary` 无此字段 | 仅当预览清单 `conversion.fidelity/losses` 提供时显示，否则「以验证摘要为准」 | BE4 T60 |
 | 结构化验证结果 | 详情只有事件摘要与 `aggregate` | 从 `validation.finished` 事件摘要渲染 | BE4 T60 |
 | 原稿预览 | 预览以 artifact ID 为入口，`uploaded_files` 无对应预览产物 | 原稿视图展示原件事实信息并明确提示契约边界；有 `working` 产物时提供「预览工作副本」 | BE3 T40 |

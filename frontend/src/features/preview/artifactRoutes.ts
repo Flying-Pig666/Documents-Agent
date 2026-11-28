@@ -1,8 +1,8 @@
 /**
  * 产物与结果组 URL 构造（Design.md §9.3 端点、§9.8 预览与下载响应）。
  *
- * 为什么不加进 `src/lib/api/routes.ts`：那是 FE3/DI2 维护的共享路由表，
- * FE4 只新增文件、不改动已有文件，所以在这里基于同一个 `API_BASE` 构造地址。
+ * 产物相关地址集中在这里，并复用共享 `API_BASE`；预览、下载和归档路径
+ * 都只由 UUID 参数生成，不接受文件名或磁盘路径。
  *
  * 硬约束（tasks.md §2.2 + §14.4）：
  * - 只用后端签发的 artifact ID / result group ID / task ID 拼地址；

@@ -6,10 +6,19 @@ export interface ValidationSummaryProps {
   model: TaskResultModel;
 }
 
-const SEVERITY_ICON: Record<string, { name: 'success' | 'warning' | 'danger'; label: string }> = {
-  passed: { name: 'success', label: '通过' },
-  warning: { name: 'warning', label: '警告' },
-  failed: { name: 'danger', label: '未通过' },
+const SEVERITY_ICON: Record<
+  string,
+  {
+    name: 'success' | 'warning' | 'danger' | 'idle';
+    tone: 'success' | 'warning' | 'danger' | 'neutral';
+    label: string;
+  }
+> = {
+  success: { name: 'success', tone: 'success', label: '通过' },
+  passed: { name: 'success', tone: 'success', label: '通过' },
+  warning: { name: 'warning', tone: 'warning', label: '警告' },
+  error: { name: 'danger', tone: 'danger', label: '未通过' },
+  failed: { name: 'danger', tone: 'danger', label: '未通过' },
 };
 
 /**
@@ -63,13 +72,14 @@ export function ValidationSummary({ model }: ValidationSummaryProps) {
       ) : (
         <ul className="validation-entries" aria-label="验证器结论">
           {entries.map((entry) => {
-            const descriptor = SEVERITY_ICON[entry.severity] ?? {
-              name: 'warning' as const,
-              label: entry.severity,
+            const descriptor = SEVERITY_ICON[entry.severity.toLowerCase()] ?? {
+              name: 'idle' as const,
+              tone: 'neutral' as const,
+              label: '未识别',
             };
             return (
               <li key={entry.eventId} className="validation-entry">
-                <span className={`status-pill tone-${descriptor.name === 'danger' ? 'danger' : descriptor.name}`}>
+                <span className={`status-pill tone-${descriptor.tone}`}>
                   <StatusIcon name={descriptor.name} />
                   {descriptor.label}
                 </span>

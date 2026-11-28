@@ -1,13 +1,9 @@
 /**
  * 预览契约类型（Design.md §6.12 预览、§9.8 预览与下载响应）。
  *
- * 契约状态：`GET /artifacts/{artifact_id}/preview` 与
- * `GET /artifacts/{artifact_id}/preview/pages/{page}` 由 BE3 在 T40 交付，
- * 目前 `backend/openapi.json` 还没有这两个端点，所以这里按设计文档声明形状，
- * 并在 `previewApi.ts` 中做防御式归一化。
- *
- * 待 T40 合并后：重新生成 `schema.d.ts`，用生成类型替换本文件的 DTO 部分，
- * 只保留前端辅助类型（不要出现第二套枚举来源）。
+ * 两个预览端点已由 T40 写入 `backend/openapi.json` 与 `schema.d.ts`。
+ * 本文件保留前端归一化后的视图类型：服务端字段使用 snake_case，页面接口又可能是
+ * JSON 表格或图片流，因此 `previewApi.ts` 统一收敛后再交给组件。
  */
 
 export const PREVIEW_KINDS = ['pages', 'table', 'text', 'image'] as const;
@@ -72,6 +68,28 @@ export interface PreviewTableColumn {
   type: TableCellType;
 }
 
+export interface PreviewColumnStatistics {
+  key: string;
+  title: string;
+  type: TableCellType;
+  nonEmptyCount: number;
+  missingCount: number;
+  numericCount: number;
+  min: number | null;
+  max: number | null;
+  sum: number | null;
+  average: number | null;
+}
+
+export interface PreviewTableStatistics {
+  rowCount: number;
+  columnCount: number;
+  filledCellCount: number;
+  emptyCellCount: number;
+  numericCellCount: number;
+  columns: PreviewColumnStatistics[];
+}
+
 export interface PreviewTablePage {
   columns: PreviewTableColumn[];
   rows: PreviewTableCell[][];
@@ -81,6 +99,7 @@ export interface PreviewTablePage {
   nextCursor: string | null;
   sheetName: string | null;
   headerTruncated: boolean;
+  statistics: PreviewTableStatistics | null;
 }
 
 export interface PreviewOcrRegion {

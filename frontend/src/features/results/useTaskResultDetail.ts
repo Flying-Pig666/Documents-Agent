@@ -9,6 +9,7 @@
 import { useQuery } from '@tanstack/react-query';
 
 import { ContractError, getTaskDetail } from '../../lib/api/client';
+import { TASK_EVENT_QUERY_KEYS } from '../../lib/sse/taskEvents';
 import type { TaskDetail } from './contractTypes';
 import { isUuid } from '../preview/ids';
 
@@ -66,7 +67,7 @@ export function useTaskResultDetail(
 ) {
   const valid = typeof taskId === 'string' && isUuid(taskId);
   const query = useQuery({
-    queryKey: ['task-detail', taskId],
+    queryKey: TASK_EVENT_QUERY_KEYS.detail(taskId ?? ''),
     queryFn: () => loader(taskId as string),
     enabled: valid,
     retry: 0,

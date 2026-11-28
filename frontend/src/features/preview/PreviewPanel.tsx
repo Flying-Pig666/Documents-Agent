@@ -31,6 +31,8 @@ const INVALID_ID_FAILURE: PreviewFailure = {
 };
 
 export interface PreviewPanelProps {
+  /** 所属任务；预览缓存键以此挂到 SSE 的 previews(taskId) 失效前缀下 */
+  taskId?: string | null;
   /** 后端签发的产物 UUID；null 表示还没有可预览的内容 */
   artifactId: string | null;
   format?: SupportedFormat | null;
@@ -49,6 +51,7 @@ export interface PreviewPanelProps {
  * 任何一步失败都渲染 `PreviewUnavailable`，保证右栏永远不会白屏。
  */
 export function PreviewPanel({
+  taskId = null,
   artifactId,
   format = null,
   label,
@@ -64,6 +67,7 @@ export function PreviewPanel({
   const { manifest, isLoading, failure, refresh, isFetching } = usePreviewManifest(
     validId ? artifactId : null,
     loadManifest,
+    taskId,
   );
 
   const family = format === null ? (manifest?.kind ?? 'pages') : previewFamilyOf(format);
@@ -80,6 +84,7 @@ export function PreviewPanel({
     sheet,
     family === 'table' && manifest !== null && !useManifestFirstPage,
     loadTablePage,
+    taskId,
   );
 
   const header = (
@@ -212,8 +217,24 @@ export function PreviewPanel({
           warnings={manifest.warnings}
           conversion={manifest.conversion}
           label={label}
+          download={download}
         />
       );
+  } else if (manifest.pageCount === null && manifest.pages.length === 0) {
+    body = (
+      <PreviewUnavailable
+        failure={{
+          reason: 'not_available',
+          message: '该文档暂无可用的页面预览',
+          suggestion: '页面渲染产物尚未就绪；可先下载文件查看完整内容。',
+          code: null,
+          requestId: manifest.contentSha256 === '' ? null : manifest.contentSha256,
+        }}
+        onRetry={() => void refresh()}
+        download={download}
+        compact
+      />
+    );
   } else {
     body = (
       <>
@@ -224,6 +245,7 @@ export function PreviewPanel({
           page={page}
           onPageChange={(next) => setPage(artifactId, next, manifest.pageCount)}
           label={label}
+          download={download}
         />
         {manifest.warnings.length > 0 ? (
           <ul className="preview-warnings" aria-label="预览警告">

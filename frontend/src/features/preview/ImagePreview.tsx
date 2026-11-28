@@ -1,6 +1,7 @@
 import { Button, Descriptions, Switch, Tag } from 'antd';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 
+import type { DownloadTarget } from '../results/downloads';
 import type {
   PreviewConversionNote,
   PreviewImageMeta,
@@ -12,6 +13,7 @@ export interface ImagePreviewProps {
   warnings?: PreviewWarning[];
   conversion?: PreviewConversionNote | null;
   label?: string;
+  download?: DownloadTarget | null;
 }
 
 /**
@@ -26,12 +28,19 @@ export function ImagePreview({
   warnings = [],
   conversion = null,
   label,
+  download = null,
 }: ImagePreviewProps) {
   const [showLarge, setShowLarge] = useState(false);
   const [showOcr, setShowOcr] = useState(image.ocrRegions.length > 0);
+  const [imageFailed, setImageFailed] = useState(false);
+  const [retryNonce, setRetryNonce] = useState(0);
 
   const source =
     showLarge && image.largeUrl !== null ? image.largeUrl : image.thumbnailUrl;
+
+  useEffect(() => {
+    setImageFailed(false);
+  }, [source]);
 
   return (
     <div className="image-preview" data-testid="image-preview">
@@ -55,21 +64,45 @@ export function ImagePreview({
       </div>
 
       <div className="image-preview-stage">
-        {source === '' ? (
+        {source === '' || imageFailed ? (
           <div className="preview-stage-fallback" role="status">
             <Tag color="warning">预览降级</Tag>
-            <p>该图片没有可用的缩略图，请下载后本地查看。</p>
+            <p>
+              {source === ''
+                ? '该图片没有可用的缩略图，请下载后本地查看。'
+                : '图片加载失败，可重试或下载原图查看。'}
+            </p>
+            <span className="preview-fallback-actions">
+              {source === '' ? null : (
+                <Button
+                  size="small"
+                  onClick={() => {
+                    setImageFailed(false);
+                    setRetryNonce((value) => value + 1);
+                  }}
+                >
+                  重试图片
+                </Button>
+              )}
+              {download === null ? null : (
+                <a className="preview-fallback-download" href={download.href} download>
+                  {download.label}
+                </a>
+              )}
+            </span>
           </div>
         ) : (
           <img
+            key={`${source}-${retryNonce}`}
             className="image-preview-image"
             src={source}
             alt={label === undefined ? '图片预览' : `${label} 预览`}
             loading="lazy"
             decoding="async"
+            onError={() => setImageFailed(true)}
           />
         )}
-        {showOcr
+        {!imageFailed && showOcr
           ? image.ocrRegions.map((region, index) => (
               <div
                 key={`${region.text}-${index}`}

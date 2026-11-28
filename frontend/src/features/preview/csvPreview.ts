@@ -10,9 +10,11 @@
  */
 
 import type {
+  PreviewColumnStatistics,
   PreviewTableColumn,
   PreviewTableCell,
   PreviewTablePage,
+  PreviewTableStatistics,
   TableCellType,
 } from './previewTypes';
 
@@ -103,6 +105,128 @@ function refineColumnTypes(
   });
 }
 
+function numericValue(value: string): number | null {
+  const parsed = Number(value.trim().replace(/,/g, ''));
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+export function summarizeTableStatistics(
+  columns: PreviewTableColumn[],
+  rows: PreviewTableCell[][],
+  totalRows: number | null = null,
+): PreviewTableStatistics {
+  const columnStats: PreviewColumnStatistics[] = columns.map((column, index) => {
+    const values = rows
+      .map((row) => row[index]?.text ?? '')
+      .filter((value) => value.trim() !== '');
+    const numbers = values
+      .map(numericValue)
+      .filter((value): value is number => value !== null);
+    const type: TableCellType =
+      values.length > 0 && numbers.length === values.length ? 'number' : column.type;
+    const missingCount = rows.filter((row) => (row[index]?.text ?? '').trim() === '').length;
+    return {
+      key: column.key,
+      title: column.title,
+      type,
+      nonEmptyCount: values.length,
+      missingCount,
+      numericCount: numbers.length,
+      min: numbers.length === 0 ? null : Math.min(...numbers),
+      max: numbers.length === 0 ? null : Math.max(...numbers),
+      sum: numbers.length === 0 ? null : numbers.reduce((sum, value) => sum + value, 0),
+      average:
+        numbers.length === 0
+          ? null
+          : numbers.reduce((sum, value) => sum + value, 0) / numbers.length,
+    };
+  });
+  const emptyCellCount = columnStats.reduce((sum, column) => sum + column.missingCount, 0);
+  const cellCount = rows.length * columns.length;
+  return {
+    rowCount: totalRows ?? rows.length,
+    columnCount: columns.length,
+    filledCellCount: cellCount - emptyCellCount,
+    emptyCellCount,
+    numericCellCount: columnStats.reduce((sum, column) => sum + column.numericCount, 0),
+    columns: columnStats,
+  };
+}
+
+function normalizeStatistics(
+  raw: unknown,
+  columns: PreviewTableColumn[],
+  rows: PreviewTableCell[][],
+  totalRows: number | null,
+): PreviewTableStatistics | null {
+  const record = toRecord(raw);
+  if (Object.keys(record).length === 0) {
+    return summarizeTableStatistics(columns, rows, totalRows);
+  }
+  const rawColumns = Array.isArray(record['columns']) ? record['columns'] : [];
+  const normalizedColumns = columns.map((column, index) => {
+    const matched = rawColumns
+      .map(toRecord)
+      .find((item) => item['key'] === column.key || item['title'] === column.title)
+      ?? toRecord(rawColumns[index]);
+    return {
+      key: toStringOr(matched['key'], column.key),
+      title: toStringOr(matched['title'], column.title),
+      type: toStringOr(matched['type'], column.type) as TableCellType,
+      nonEmptyCount:
+        toNumberOrNull(matched['non_empty_count'])
+        ?? toNumberOrNull(matched['nonEmptyCount'])
+        ?? columnFallback(rows, index, false),
+      missingCount:
+        toNumberOrNull(matched['missing_count'])
+        ?? toNumberOrNull(matched['missingCount'])
+        ?? columnFallback(rows, index, true),
+      numericCount:
+        toNumberOrNull(matched['numeric_count'])
+        ?? toNumberOrNull(matched['numericCount'])
+        ?? 0,
+      min: toNumberOrNull(matched['min']),
+      max: toNumberOrNull(matched['max']),
+      sum: toNumberOrNull(matched['sum']),
+      average:
+        toNumberOrNull(matched['average'])
+        ?? toNumberOrNull(matched['mean']),
+    };
+  });
+  return {
+    rowCount:
+      toNumberOrNull(record['row_count'])
+      ?? toNumberOrNull(record['rowCount'])
+      ?? totalRows
+      ?? rows.length,
+    columnCount:
+      toNumberOrNull(record['column_count'])
+      ?? toNumberOrNull(record['columnCount'])
+      ?? columns.length,
+    filledCellCount:
+      toNumberOrNull(record['filled_cell_count'])
+      ?? toNumberOrNull(record['filledCellCount'])
+      ?? 0,
+    emptyCellCount:
+      toNumberOrNull(record['empty_cell_count'])
+      ?? toNumberOrNull(record['emptyCellCount'])
+      ?? 0,
+    numericCellCount:
+      toNumberOrNull(record['numeric_cell_count'])
+      ?? toNumberOrNull(record['numericCellCount'])
+      ?? 0,
+    columns: normalizedColumns,
+  };
+}
+
+function columnFallback(
+  rows: PreviewTableCell[][],
+  index: number,
+  missing: boolean,
+): number {
+  return rows.filter((row) => ((row[index]?.text ?? '').trim() === '') === missing).length;
+}
+
 /** 把后端表格分页归一化成只读表格模型；垃圾数据不会抛错，只会得到空表。 */
 export function normalizeTablePage(
   raw: unknown,
@@ -129,13 +253,14 @@ export function normalizeTablePage(
 
   const page = toNumberOrNull(record['page']) ?? fallbackPage;
   const pageSize = toNumberOrNull(record['page_size']) ?? toNumberOrNull(record['pageSize']) ?? rows.length;
+  const totalRows = toNumberOrNull(record['total_rows']) ?? toNumberOrNull(record['totalRows']);
 
   return {
     columns,
     rows,
     page: page >= 1 ? Math.trunc(page) : 1,
     pageSize: pageSize > 0 ? Math.trunc(pageSize) : rows.length,
-    totalRows: toNumberOrNull(record['total_rows']) ?? toNumberOrNull(record['totalRows']),
+    totalRows,
     nextCursor:
       typeof record['next_cursor'] === 'string'
         ? record['next_cursor']
@@ -149,6 +274,7 @@ export function normalizeTablePage(
           ? record['sheetName']
           : null,
     headerTruncated: record['header_truncated'] === true,
+    statistics: normalizeStatistics(record['statistics'], columns, rows, totalRows),
   };
 }
 

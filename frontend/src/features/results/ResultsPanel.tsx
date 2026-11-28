@@ -249,6 +249,7 @@ export function ResultsPanelView({
           />
         ) : (
           <PreviewPanel
+            taskId={taskId}
             artifactId={focused?.artifactId ?? null}
             format={focused?.format ?? null}
             label={focused?.label ?? undefined}

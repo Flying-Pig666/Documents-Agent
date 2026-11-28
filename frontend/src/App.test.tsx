@@ -63,7 +63,7 @@ describe('application routes', () => {
     expect(screen.queryByText(/GET \/api/)).toBeNull();
   });
 
-  it('opens the task workspace from the task route', () => {
+  it('opens the task workspace from the task route', async () => {
     const detail = {
       task_id: 'example-task',
       title: '示例任务',
@@ -101,6 +101,7 @@ describe('application routes', () => {
       screen.getByRole('heading', { name: '任务工作台' }),
     ).toBeTruthy();
     expect(screen.getByRole('button', { name: '新建任务' })).toBeTruthy();
+    expect(await screen.findByTestId('results-panel')).toBeTruthy();
     expect(screen.queryByText('example-task')).toBeNull();
   });
 

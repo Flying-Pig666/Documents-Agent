@@ -9,6 +9,7 @@
 
 import { useQuery } from '@tanstack/react-query';
 
+import { TASK_EVENT_QUERY_KEYS } from '../../lib/sse/taskEvents';
 import { isUuid } from './ids';
 import {
   loadPreviewManifest,
@@ -27,10 +28,14 @@ export type TablePageLoader = (
 export function usePreviewManifest(
   artifactId: string | null,
   loader: ManifestLoader = loadPreviewManifest,
+  taskId: string | null = null,
 ) {
   const enabled = artifactId !== null && isUuid(artifactId);
+  const queryKey = taskId === null
+    ? ['preview-manifest', artifactId] as const
+    : [...TASK_EVENT_QUERY_KEYS.previews(taskId), 'manifest', artifactId] as const;
   const query = useQuery({
-    queryKey: ['preview-manifest', artifactId],
+    queryKey,
     queryFn: () => loader(artifactId as string),
     enabled,
     retry: 0,
@@ -53,10 +58,14 @@ export function usePreviewTablePage(
   sheet: string | null,
   enabled: boolean,
   loader: TablePageLoader = loadPreviewTablePage,
+  taskId: string | null = null,
 ) {
   const active = enabled && artifactId !== null && isUuid(artifactId);
+  const queryKey = taskId === null
+    ? ['preview-table', artifactId, page, sheet] as const
+    : [...TASK_EVENT_QUERY_KEYS.previews(taskId), 'table', artifactId, page, sheet] as const;
   const query = useQuery({
-    queryKey: ['preview-table', artifactId, page, sheet],
+    queryKey,
     queryFn: () => loader(artifactId as string, page, sheet),
     enabled: active,
     retry: 0,

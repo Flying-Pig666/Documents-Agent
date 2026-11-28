@@ -1,6 +1,7 @@
 import { Button, InputNumber, Space, Spin, Tag } from 'antd';
 import { useEffect, useMemo, useState } from 'react';
 
+import type { DownloadTarget } from '../results/downloads';
 import { clampPageNumber, normalizePageNumber } from './ids';
 import { previewPageImageUrl } from './previewApi';
 import type { PreviewPageEntry } from './previewTypes';
@@ -15,6 +16,7 @@ export interface PageViewerProps {
   /** 覆盖单页大图地址，便于测试与后续契约变化 */
   imageUrl?: (artifactId: string, page: number) => string;
   label?: string;
+  download?: DownloadTarget | null;
 }
 
 /**
@@ -31,6 +33,7 @@ export function PageViewer({
   onPageChange,
   imageUrl = previewPageImageUrl,
   label,
+  download = null,
 }: PageViewerProps) {
   const total = pageCount ?? (pages.length > 0 ? pages.length : null);
   const current = clampPageNumber(page, total);
@@ -51,7 +54,12 @@ export function PageViewer({
   return (
     <div className="page-viewer" data-testid="page-viewer">
       <div className="preview-split">
-        <ThumbnailRail pages={pages} page={current} onSelect={onPageChange} />
+        <ThumbnailRail
+          pages={pages}
+          page={current}
+          onSelect={onPageChange}
+          download={download}
+        />
         <div className="preview-stage-column">
           <div className="preview-toolbar">
             <Space size={6}>
@@ -94,6 +102,11 @@ export function PageViewer({
                 <Button size="small" onClick={() => setImageState('loading')}>
                   重试本页
                 </Button>
+                {download === null ? null : (
+                  <a className="preview-fallback-download" href={download.href} download>
+                    {download.label}
+                  </a>
+                )}
               </div>
             ) : (
               <>

@@ -29,6 +29,7 @@ import {
   type WorkspaceView,
 } from './app/shellStore';
 import { appTheme } from './app/theme';
+import { ResultsPanel } from './features/results/ResultsPanel';
 import { TaskSidebar } from './features/tasks/TaskSidebar';
 import { TaskStatusLabel } from './features/tasks/taskStatus';
 import { FileDock } from './features/uploads/FileDock';
@@ -165,19 +166,7 @@ function WorkspacePage({ taskId }: { taskId?: string }) {
         </>
       }
       right={
-        <>
-          <div className="panel-header">
-            <h2 className="panel-title">结果与验证</h2>
-          </div>
-          <div className="panel-content">
-            <div className="panel-placeholder">
-              <div>
-                <strong>暂无可发布产物</strong>
-                <span>验证通过并发布的结果会显示在这里。</span>
-              </div>
-            </div>
-          </div>
-        </>
+        <ResultsPanel taskId={taskId} />
       }
     />
   );

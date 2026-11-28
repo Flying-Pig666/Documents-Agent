@@ -5,6 +5,7 @@ import { useMemo } from 'react';
 import {
   formatCellText,
   isTextOnlyCell,
+  summarizeTableStatistics,
   summarizeTableRisks,
 } from './csvPreview';
 import type {
@@ -32,6 +33,13 @@ export interface TablePreviewProps {
 
 const RISK_TITLE = '该单元格以公式起始字符开头，仅按文本显示，不会被执行';
 
+function statisticNumber(value: number | null): string {
+  if (value === null) return '—';
+  return new Intl.NumberFormat('zh-CN', {
+    maximumFractionDigits: 2,
+  }).format(value);
+}
+
 /**
  * 只读表格预览（T24 / T41）。
  *
@@ -49,6 +57,13 @@ export function TablePreview({
   pageCount = null,
 }: TablePreviewProps) {
   const risks = useMemo(() => summarizeTableRisks(table), [table]);
+  const statistics = useMemo(
+    () => table.statistics ?? summarizeTableStatistics(table.columns, table.rows, table.totalRows),
+    [table],
+  );
+  const numericColumns = statistics.columns
+    .filter((column) => column.numericCount > 0)
+    .slice(0, 4);
 
   const dataSource: TableRow[] = useMemo(
     () =>
@@ -130,6 +145,29 @@ export function TablePreview({
           </span>
         </div>
       ) : null}
+
+      <section className="table-preview-stats" aria-label="表格统计摘要">
+        <div className="table-preview-stat-summary">
+          <span>{statistics.rowCount} 行</span>
+          <span>{statistics.columnCount} 列</span>
+          <span>已填 {statistics.filledCellCount}</span>
+          <span>缺失 {statistics.emptyCellCount}</span>
+        </div>
+        {numericColumns.length > 0 ? (
+          <div className="table-preview-stat-columns">
+            {numericColumns.map((column) => (
+              <span key={column.key} className="table-preview-stat-column">
+                <strong>{column.title}</strong>
+                合计 {statisticNumber(column.sum)}
+                {' · '}均值 {statisticNumber(column.average)}
+                {column.min === null || column.max === null
+                  ? ''
+                  : ` · 范围 ${statisticNumber(column.min)}–${statisticNumber(column.max)}`}
+              </span>
+            ))}
+          </div>
+        ) : null}
+      </section>
 
       <div className="table-preview-grid">
         <Table<TableRow>
