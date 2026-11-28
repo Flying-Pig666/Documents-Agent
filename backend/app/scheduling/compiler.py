@@ -26,6 +26,11 @@ from app.scheduling.capabilities import (
     CapabilityDirectory,
 )
 from app.scheduling.errors import ClarificationRequired, PlanValidationError
+from app.scheduling.generation import (
+    GenerationSpec,
+    parse_generation_spec,
+    spec_payload,
+)
 from app.scheduling.plan import (
     JobDag,
     PlanInputRef,
@@ -278,28 +283,29 @@ class PlanCompiler:
         if TaskKind.GENERATE_FROM_SCRATCH not in kinds:
             return [], previous
         intent = request.intent
-        if intent.generation.structure is None:
+        spec = parse_generation_spec(intent.generation.structure)
+        output = self._output_for(intent, request.files)
+        if output.format is not spec.target_format:
             raise PlanValidationError(
                 ErrorCode.GENERATION_SPEC_INVALID,
-                "从零生成缺少结构化生成规格",
-                details={"generation_requested": intent.generation.requested},
+                "生成规格的目标格式与意图声明的输出格式不一致",
+                details={
+                    "spec_target_format": spec.target_format.value,
+                    "output_format": output.format.value,
+                },
             )
-        output = self._output_for(intent, request.files)
         generation_format = (
             PDF_SPLIT_SOURCE
-            if output.format is SupportedFormat.PDF
-            else output.format
+            if spec.target_format is SupportedFormat.PDF
+            else spec.target_format
         )
         if generation_format not in DIRECT_GENERATION_FORMATS:
             raise PlanValidationError(
                 ErrorCode.GENERATION_SPEC_INVALID,
                 f"不能直接生成 {generation_format.value}，必须拆为生成加转换",
-                details={"target_format": output.format.value},
+                details={"target_format": spec.target_format.value},
             )
-        source_ids = set(intent.generation.source_file_ids)
-        sources = tuple(
-            profile for profile in request.files if profile.file_id in source_ids
-        )
+        sources = self._generation_sources(request, spec, intent.generation.source_file_ids)
         jobs = [
             PlanJob(
                 job_id="generate-1",
@@ -314,7 +320,7 @@ class PlanCompiler:
                 operation=PlanOperation(
                     tool=GENERATE_TOOL,
                     arguments={
-                        "structure": intent.generation.structure,
+                        "generation_spec": spec_payload(spec),
                         "output_label": output.label,
                     },
                     expected_effect="按生成规格构建单一新文件",
@@ -325,7 +331,7 @@ class PlanCompiler:
             ),
         ]
         latest = "generate-1"
-        if output.format is SupportedFormat.PDF:
+        if spec.target_format is SupportedFormat.PDF:
             jobs.append(
                 self._convert_job(
                     job_id="convert-1",
@@ -337,6 +343,27 @@ class PlanCompiler:
             )
             latest = "convert-1"
         return jobs, latest
+
+    @staticmethod
+    def _generation_sources(
+        request: CompileInput,
+        spec: GenerationSpec,
+        intent_source_ids: list[UUID],
+    ) -> tuple[FileProfile, ...]:
+        """Sources for a generation job: declared files only, and they must exist."""
+
+        declared = {profile.file_id for profile in request.files}
+        requested = {*intent_source_ids, *spec.source_file_ids}
+        unknown = sorted(str(item) for item in requested - declared)
+        if unknown:
+            raise PlanValidationError(
+                ErrorCode.JOB_INPUT_UNAVAILABLE,
+                "从零生成引用了任务中不存在的来源文件",
+                details={"unknown_file_ids": unknown},
+            )
+        return tuple(
+            profile for profile in request.files if profile.file_id in requested
+        )
 
     def _compose_job(
         self,

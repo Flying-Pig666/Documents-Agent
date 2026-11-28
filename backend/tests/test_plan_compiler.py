@@ -17,6 +17,7 @@ from app.scheduling.errors import ClarificationRequired, PlanValidationError
 
 from backend.tests.support.agent_fixtures import (
     clarification_payload,
+    generation_structure,
     intent_payload,
     profile,
 )
@@ -62,7 +63,7 @@ def test_pdf_generation_splits_into_generate_then_convert() -> None:
         generation={
             "requested": True,
             "source_file_ids": [],
-            "structure": {"sections": ["执行摘要", "指标表"]},
+            "structure": generation_structure(target_format="pdf"),
         },
     )
     plan = _compile(payload, {}, ())

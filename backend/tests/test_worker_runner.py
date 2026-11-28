@@ -4,24 +4,35 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 from pathlib import Path
 from uuid import UUID
 
 import pytest
 from app.api.schemas.tasks import JobStatus, TaskStatus, TurnStatus
+from app.infrastructure.db.models.artifact import Artifact
 from app.infrastructure.db.models.event import ExecutionEvent
-from app.infrastructure.db.models.job import Job, JobDependency, JobInput
-from app.infrastructure.db.models.task import Task, TaskTurn
+from app.infrastructure.db.models.job import (
+    Job,
+    JobAttempt,
+    JobDependency,
+    JobInput,
+    ValidationResult,
+)
+from app.infrastructure.db.models.task import Message, Task, TaskTurn
+from app.infrastructure.db.models.upload import UploadedFile
 from app.infrastructure.model_gateway import FakeModelGateway, ModelOperation
 from app.scheduling.aggregation import aggregate_turn_status
 from app.worker.executor import JobExecutionOutcome, JobExecutionRequest
 from app.worker.lease import LeaseManager
+from app.worker.read_executor import ReadJobExecutor
 from app.worker.runner import WorkerRunner
 from sqlalchemy import select
 
 from backend.tests.support.agent_fixtures import (
     create_task_with_turn,
     fixed_clock,
+    generation_structure,
     intent_payload,
     prepare_database,
 )
@@ -213,7 +224,7 @@ async def test_reused_plan_reports_persisted_dependency_row_ids(
                 generation={
                     "requested": True,
                     "source_file_ids": [],
-                    "structure": {"sections": ["summary"]},
+                    "structure": generation_structure(target_format="pdf"),
                 },
             ),
         },
@@ -425,7 +436,7 @@ async def test_dependent_job_runs_after_its_predecessor(tmp_path: Path) -> None:
                 generation={
                     "requested": True,
                     "source_file_ids": [],
-                    "structure": {"sections": ["执行摘要"]},
+                    "structure": generation_structure(target_format="pdf"),
                 },
             ),
         },
@@ -469,7 +480,7 @@ async def test_failed_predecessor_blocks_the_dependent_job(tmp_path: Path) -> No
                 generation={
                     "requested": True,
                     "source_file_ids": [],
-                    "structure": {"sections": ["执行摘要"]},
+                    "structure": generation_structure(target_format="pdf"),
                 },
             ),
         },
@@ -592,3 +603,72 @@ async def test_lease_loss_mid_dispatch_does_not_finalize_the_task(
         JobStatus.SUCCEEDED.value,
         JobStatus.PLANNED.value,
     ]
+
+
+@pytest.mark.asyncio
+async def test_read_task_end_to_end_publishes_answer_but_no_artifact(
+    tmp_path: Path,
+) -> None:
+    """T21 acceptance: one M1 read run produces an answer, no artifact."""
+
+    database = prepare_database(tmp_path)
+    clock = fixed_clock()
+    task_id, turn_id, file_ids = create_task_with_turn(
+        database.sessions,
+        instruction="读取 notes.txt 并总结要点",
+        files=[("notes.txt", "txt", {})],
+    )
+    body = "第一行：季度目标\n第二行：成本下降\n".encode()
+    data_dir = database.settings.data_dir
+    with database.sessions() as session:
+        uploaded = session.get(UploadedFile, str(file_ids["notes.txt"]))
+        assert uploaded is not None
+        stored_name = uploaded.stored_name
+        uploaded.sha256 = hashlib.sha256(body).hexdigest()
+        session.commit()
+    target = data_dir / stored_name
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(body)
+
+    gateway = FakeModelGateway(
+        responses={
+            ModelOperation.UNDERSTAND: intent_payload(
+                file_ids=(file_ids["notes.txt"],),
+            ),
+        },
+    )
+    executor = ReadJobExecutor(
+        session_factory=database.sessions,
+        clock=clock,
+        data_dir=data_dir,
+    )
+
+    result = await _runner(database, clock, gateway, executor=executor).run_once()
+
+    assert result.turn_status is TurnStatus.SUCCEEDED
+    assert result.task_status is TaskStatus.SUCCEEDED
+    with database.sessions() as session:
+        messages = session.scalars(
+            select(Message).where(Message.task_id == task_id),
+        ).all()
+        validations = session.scalars(
+            select(ValidationResult).where(ValidationResult.task_id == task_id),
+        ).all()
+        artifacts = session.scalars(
+            select(Artifact).where(Artifact.task_id == task_id),
+        ).all()
+        attempts = session.scalars(select(JobAttempt)).all()
+        job = session.scalars(select(Job).where(Job.task_id == task_id)).one()
+    answers = [row for row in messages if row.role == "assistant"]
+    assert len(answers) == 1
+    assert "[notes.txt line:1-" in answers[0].content
+    assert len(validations) == 1
+    assert validations[0].artifact_id is None
+    assert artifacts == []
+    assert job.status == JobStatus.SUCCEEDED.value
+    assert job.attempt_count == 1
+    assert [attempt.status for attempt in attempts] == ["succeeded"]
+    types = _event_types(database, task_id)
+    for expected in ("tool.started", "tool.finished", "validation.finished"):
+        assert expected in types
+    assert types[-2:] == ["turn.finished", "task.finished"]
