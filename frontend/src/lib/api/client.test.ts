@@ -51,6 +51,7 @@ describe('subscribeEvents', () => {
 
       onerror: ((event: Event) => void) | null = null;
 
+      readonly readyState = 2;
       readonly close = close;
 
       readonly addEventListener = vi.fn();
@@ -79,6 +80,7 @@ describe('subscribeEvents', () => {
 
     expect(onError).toHaveBeenCalledWith(
       'SSE 连接中断，将自动尝试续传',
+      { closed: true, readyState: 2 },
     );
     expect(close).not.toHaveBeenCalled();
   });

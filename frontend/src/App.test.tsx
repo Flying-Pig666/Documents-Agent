@@ -7,12 +7,43 @@ import {
   screen,
 } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
-import { afterEach, describe, expect, it } from 'vitest';
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from 'vitest';
 
 import App from './App';
+import { queryClient } from './app/queryClient';
+
+const emptyTaskPage = {
+  items: [],
+  next_cursor: null,
+  has_more: false,
+};
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  });
+}
+
+beforeEach(() => {
+  queryClient.clear();
+  vi.stubGlobal(
+    'fetch',
+    vi.fn().mockResolvedValue(jsonResponse(emptyTaskPage)),
+  );
+});
 
 afterEach(() => {
   cleanup();
+  queryClient.clear();
+  vi.unstubAllGlobals();
 });
 
 describe('application routes', () => {
@@ -33,6 +64,33 @@ describe('application routes', () => {
   });
 
   it('opens the task workspace from the task route', () => {
+    const detail = {
+      task_id: 'example-task',
+      title: '示例任务',
+      status: 'running',
+      current_turn_id: null,
+      aggregate: {},
+      turns: [],
+      jobs: [],
+      uploaded_files: [],
+      artifacts: [],
+      result_groups: [],
+      recent_events: [],
+      created_at: '2026-11-28T08:00:00Z',
+      updated_at: '2026-11-28T08:00:00Z',
+      started_at: null,
+      finished_at: null,
+    };
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((input: RequestInfo | URL) =>
+        Promise.resolve(
+          String(input) === '/api/v1/tasks'
+            ? jsonResponse(emptyTaskPage)
+            : jsonResponse(detail),
+        ),
+      ),
+    );
     render(
       <MemoryRouter initialEntries={['/tasks/example-task']}>
         <App />
@@ -42,7 +100,7 @@ describe('application routes', () => {
     expect(
       screen.getByRole('heading', { name: '任务工作台' }),
     ).toBeTruthy();
-    expect(screen.getByText('任务已打开')).toBeTruthy();
+    expect(screen.getByRole('button', { name: '新建任务' })).toBeTruthy();
     expect(screen.queryByText('example-task')).toBeNull();
   });
 
