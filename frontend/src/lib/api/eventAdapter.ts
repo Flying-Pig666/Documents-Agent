@@ -6,21 +6,53 @@ import type { ExecutionEvent, TaskStatus } from './types';
  * 因此这里只产出「需要刷新哪个详情」的动作，由上层调用 REST 回查后合并进缓存，
  * 绝不把 data 当成完整领域对象直接渲染（T16 的缓存更新/详情恢复边界）。
  */
+export type EventDisposition =
+  | 'accepted'
+  | 'duplicate'
+  | 'out-of-order'
+  | 'heartbeat';
+
 export class EventCursor {
   private last: number;
+  private readonly seen = new Set<number>();
 
   constructor(initialSeq = 0) {
     this.last = initialSeq;
+    if (initialSeq > 0) this.seen.add(initialSeq);
   }
 
   get value(): number {
     return this.last;
   }
 
-  accept(event: ExecutionEvent): boolean {
-    if (event.seq <= this.last) return false;
+  reset(initialSeq = 0): void {
+    this.last = initialSeq;
+    this.seen.clear();
+    if (initialSeq > 0) this.seen.add(initialSeq);
+  }
+
+  rewind(initialSeq = 0): void {
+    this.last = initialSeq;
+    if (initialSeq > 0) this.seen.add(initialSeq);
+  }
+
+  inspect(event: ExecutionEvent): EventDisposition {
+    if (event.type === 'heartbeat') return 'heartbeat';
+    if (this.seen.has(event.seq)) {
+      this.last = Math.max(this.last, event.seq);
+      return 'duplicate';
+    }
+
+    this.seen.add(event.seq);
+    if (event.seq <= this.last) return 'out-of-order';
+
     this.last = event.seq;
-    return true;
+    return 'accepted';
+  }
+
+  accept(event: ExecutionEvent): boolean {
+    const disposition = this.inspect(event);
+    return disposition === 'accepted';
   }
 }
 
