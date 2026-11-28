@@ -64,7 +64,7 @@ docs/                    设计规格与实施记录
 | `DOC_AGENT_API_HOST` | `127.0.0.1` | API 监听地址 |
 | `DOC_AGENT_API_PORT` | `8000` | API 监听端口 |
 | `LOG_LEVEL` | `INFO` | `DEBUG`、`INFO`、`WARNING`、`ERROR` 或 `CRITICAL` |
-| `MODEL_BASE_URL` | 空 | OpenAI 兼容接口地址，例如 `https://example.com/v1` |
+| `MODEL_BASE_URL` | 空 | OpenAI 兼容接口地址，例如 `https://example.com/v1`；外部地址必须使用 HTTPS，明文 HTTP 仅允许本机回环地址 |
 | `MODEL_API_KEY` | 空 | 模型密钥，只从环境变量读取，不写入源码或日志 |
 | `MODEL_TEXT_NAME` | 空 | 文本模型名称 |
 | `MODEL_VISION_NAME` | `MODEL_TEXT_NAME` | 视觉模型名称，未配置时与文本模型相同 |

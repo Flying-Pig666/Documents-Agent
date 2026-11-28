@@ -105,13 +105,26 @@ def status_response(status_code: int) -> ProviderResponse:
     return ProviderResponse(status_code=status_code, body={"error": "provider error"})
 
 
+def content_policy_response(status_code: int = 400) -> ProviderResponse:
+    return ProviderResponse(
+        status_code=status_code,
+        body={
+            "error": {
+                "code": "content_policy_violation",
+                "message": "blocked",
+            },
+        },
+    )
+
+
 def make_config(
     *,
     max_attempts: int = 1,
     backoff_seconds: float = 0.5,
+    base_url: str = "https://model.example/v1/",
 ) -> OpenAICompatConfig:
     return OpenAICompatConfig(
-        base_url="https://model.example/v1/",
+        base_url=base_url,
         api_key=API_KEY,
         text_model="text-model",
         vision_model="vision-model",
@@ -202,8 +215,10 @@ async def test_provider_exhausts_retries_with_stable_error() -> None:
     ("status_code", "code", "retryable"),
     [
         (401, ModelErrorCode.MODEL_REQUEST_FAILED, False),
-        (400, ModelErrorCode.MODEL_CONTENT_REJECTED, False),
+        (400, ModelErrorCode.MODEL_REQUEST_FAILED, False),
+        (404, ModelErrorCode.MODEL_REQUEST_FAILED, False),
         (413, ModelErrorCode.MODEL_CONTEXT_EXCEEDED, False),
+        (422, ModelErrorCode.MODEL_REQUEST_FAILED, False),
         (429, ModelErrorCode.MODEL_RATE_LIMITED, True),
         (500, ModelErrorCode.MODEL_REQUEST_FAILED, True),
     ],
@@ -222,6 +237,19 @@ async def test_provider_maps_terminal_status_codes(
     assert exc_info.value.code is code
     assert exc_info.value.retryable is retryable
     assert exc_info.value.http_status == status_code
+
+
+@pytest.mark.asyncio
+async def test_provider_maps_explicit_content_policy_error() -> None:
+    transport = StubTransport([content_policy_response()])
+    gateway, _ = make_gateway(transport)
+
+    with pytest.raises(ModelGatewayError) as exc_info:
+        await gateway.understand({"instruction": "读取"}, ReadIntent)
+
+    assert exc_info.value.code is ModelErrorCode.MODEL_CONTENT_REJECTED
+    assert exc_info.value.retryable is False
+    assert exc_info.value.http_status == 400
 
 
 @pytest.mark.asyncio
@@ -270,12 +298,34 @@ async def test_provider_rejects_invalid_structured_output(
 
 
 @pytest.mark.asyncio
+async def test_provider_records_usage_when_structured_output_is_invalid() -> None:
+    gateway, _ = make_gateway(
+        StubTransport(
+            [
+                completion(
+                    "not-json",
+                    prompt_tokens=17,
+                    completion_tokens=5,
+                ),
+            ],
+        ),
+    )
+
+    with pytest.raises(ModelGatewayError):
+        await gateway.understand({"instruction": "读取"}, ReadIntent)
+
+    assert len(gateway.usage) == 1
+    assert gateway.usage[0].prompt_tokens == 17
+    assert gateway.usage[0].completion_tokens == 5
+
+
+@pytest.mark.asyncio
 async def test_provider_vision_uses_vision_model_and_encodes_images() -> None:
     transport = StubTransport(
-        [completion('{"text":"收入表","confidence":0.91}')]
+        [completion('{"text":"收入表","confidence":0.91}')],
     )
     gateway, _ = make_gateway(transport)
-    image = b"image-bytes"
+    image = b"\x89PNG\r\n\x1a\nimage-bytes"
 
     result = await gateway.vision([image], "读取表格", VisionObservation)
 
@@ -286,6 +336,20 @@ async def test_provider_vision_uses_vision_model_and_encodes_images() -> None:
     assert parts[0]["type"] == "text"
     assert parts[1]["image_url"]["url"].startswith("data:image/png;base64,")
     assert gateway.usage[0].model == "vision-model"
+
+
+@pytest.mark.asyncio
+async def test_provider_vision_uses_jpeg_mime_for_jpeg_bytes() -> None:
+    transport = StubTransport(
+        [completion('{"text":"收入表","confidence":0.91}')],
+    )
+    gateway, _ = make_gateway(transport)
+
+    await gateway.vision([b"\xff\xd8\xffjpeg-bytes"], "读取表格", VisionObservation)
+
+    payload = json.loads(json.dumps(transport.calls[0].payload))
+    parts = payload["messages"][1]["content"]
+    assert parts[1]["image_url"]["url"].startswith("data:image/jpeg;base64,")
 
 
 def test_provider_config_reads_environment_and_hides_secret() -> None:
@@ -315,3 +379,14 @@ def test_provider_config_reports_missing_names_without_secrets() -> None:
     assert "MODEL_BASE_URL" in message
     assert "MODEL_TEXT_NAME" in message
     assert API_KEY not in message
+
+
+def test_provider_config_rejects_remote_plain_http() -> None:
+    with pytest.raises(ModelConfigurationError, match="HTTPS"):
+        make_config(base_url="http://model.example/v1")
+
+
+def test_provider_config_allows_loopback_http() -> None:
+    config = make_config(base_url="http://127.0.0.1:11434/v1")
+
+    assert config.endpoint == "http://127.0.0.1:11434/v1/chat/completions"

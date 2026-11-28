@@ -7,6 +7,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from hashlib import sha256
 from typing import Protocol, cast
+from urllib.parse import urlsplit
 
 import httpx
 from pydantic import BaseModel, JsonValue, ValidationError
@@ -31,8 +32,21 @@ class OpenAICompatConfig:
     backoff_seconds: float = 0.5
 
     def __post_init__(self) -> None:
-        if not self.base_url.startswith(("http://", "https://")):
+        parsed = urlsplit(self.base_url)
+        if parsed.scheme not in {"http", "https"} or parsed.hostname is None:
             raise ModelConfigurationError("模型地址必须是 http 或 https 地址")
+        try:
+            _ = parsed.port
+        except ValueError as exc:
+            raise ModelConfigurationError("模型地址端口无效") from exc
+        if parsed.username is not None or parsed.password is not None:
+            raise ModelConfigurationError("模型地址不能包含用户名或密码")
+        if parsed.query or parsed.fragment:
+            raise ModelConfigurationError("模型地址不能包含查询参数或片段")
+        if parsed.scheme == "http" and not _is_loopback_host(parsed.hostname):
+            raise ModelConfigurationError(
+                "外部模型地址必须使用 HTTPS；明文 HTTP 仅允许本机回环地址",
+            )
         if not self.api_key:
             raise ModelConfigurationError("模型密钥不能为空")
         if not self.text_model or not self.vision_model:
@@ -92,6 +106,11 @@ def _positive_float(raw: str, name: str) -> float:
     if value <= 0:
         raise ModelConfigurationError(f"{name} 必须是正数")
     return value
+
+
+def _is_loopback_host(hostname: str) -> bool:
+    normalized = hostname.strip("[]").lower()
+    return normalized in {"localhost", "127.0.0.1", "::1"}
 
 
 @dataclass(frozen=True, slots=True)
@@ -189,6 +208,33 @@ def _content_from_body(body: JsonValue) -> str:
     return content
 
 
+def _provider_error_identifiers(body: JsonValue) -> set[str]:
+    if not isinstance(body, dict):
+        return set()
+    error = body.get("error")
+    if not isinstance(error, dict):
+        return set()
+    identifiers: set[str] = set()
+    for field_name in ("code", "type"):
+        value = error.get(field_name)
+        if isinstance(value, str) and value.strip():
+            identifiers.add(value.strip().lower())
+    return identifiers
+
+
+def _is_content_policy_rejection(body: JsonValue) -> bool:
+    return bool(
+        _provider_error_identifiers(body)
+        & {
+            "content_filter",
+            "content_policy",
+            "content_policy_violation",
+            "safety",
+            "safety_violation",
+        },
+    )
+
+
 def _status_error(response: ProviderResponse) -> ModelGatewayError:
     status = response.status_code
     if status == 408:
@@ -215,8 +261,14 @@ def _status_error(response: ProviderResponse) -> ModelGatewayError:
             http_status=status,
             retryable=False,
         )
+    if status >= 400 and _is_content_policy_rejection(response.body):
+        return ModelGatewayError(
+            ModelErrorCode.MODEL_CONTENT_REJECTED,
+            http_status=status,
+            retryable=False,
+        )
     return ModelGatewayError(
-        ModelErrorCode.MODEL_CONTENT_REJECTED,
+        ModelErrorCode.MODEL_REQUEST_FAILED,
         http_status=status,
         retryable=False,
     )
@@ -340,10 +392,11 @@ class OpenAICompatGateway:
         ]
         for image in images:
             encoded = base64.b64encode(image).decode("ascii")
+            media_type = _image_media_type(image)
             parts.append(
                 {
                     "type": "image_url",
-                    "image_url": {"url": f"data:image/png;base64,{encoded}"},
+                    "image_url": {"url": f"data:{media_type};base64,{encoded}"},
                 }
             )
         return cast(
@@ -402,6 +455,8 @@ class OpenAICompatGateway:
     ) -> SchemaT:
         started_at = self._clock.monotonic()
         attempts = 0
+        prompt_tokens = 0
+        completion_tokens = 0
         input_sha256 = _digest(input_value)
         payload = self._payload(operation, model, input_value, images, schema)
         try:
@@ -429,6 +484,11 @@ class OpenAICompatGateway:
                     )
                 else:
                     if 200 <= response.status_code < 300:
+                        prompt_tokens = _token_count(response.body, "prompt_tokens")
+                        completion_tokens = _token_count(
+                            response.body,
+                            "completion_tokens",
+                        )
                         result = self._validate(response.body, schema)
                         self.usage.append(
                             ModelUsage(
@@ -436,11 +496,8 @@ class OpenAICompatGateway:
                                 model=model,
                                 input_sha256=input_sha256,
                                 attempts=attempts,
-                                prompt_tokens=_token_count(response.body, "prompt_tokens"),
-                                completion_tokens=_token_count(
-                                    response.body,
-                                    "completion_tokens",
-                                ),
+                                prompt_tokens=prompt_tokens,
+                                completion_tokens=completion_tokens,
                                 duration_seconds=self._clock.monotonic() - started_at,
                             )
                         )
@@ -460,10 +517,29 @@ class OpenAICompatGateway:
                     model=model,
                     input_sha256=input_sha256,
                     attempts=attempts,
-                    prompt_tokens=0,
-                    completion_tokens=0,
+                    prompt_tokens=prompt_tokens,
+                    completion_tokens=completion_tokens,
                     duration_seconds=self._clock.monotonic() - started_at,
                 )
             )
             raise
         raise ModelGatewayError(ModelErrorCode.MODEL_REQUEST_FAILED)
+
+
+def _image_media_type(content: bytes) -> str:
+    if content.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if content.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if (
+        len(content) >= 12
+        and content.startswith(b"RIFF")
+        and content[8:12] == b"WEBP"
+    ):
+        return "image/webp"
+    raise ModelGatewayError(
+        ModelErrorCode.MODEL_REQUEST_FAILED,
+        message="不支持的视觉图片格式",
+        retryable=False,
+        details=("image:unsupported_format",),
+    )
