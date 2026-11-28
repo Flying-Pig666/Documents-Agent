@@ -1,11 +1,19 @@
+import { useCallback, useState } from 'react';
 import {
+  Alert,
+  Button,
   ConfigProvider,
   Segmented,
   Tag,
 } from 'antd';
-import { QueryClientProvider } from '@tanstack/react-query';
 import {
-  Link,
+  ReloadOutlined,
+} from '@ant-design/icons';
+import {
+  QueryClientProvider,
+  useQuery,
+} from '@tanstack/react-query';
+import {
   Navigate,
   Route,
   Routes,
@@ -14,7 +22,6 @@ import {
 
 import { AppShell } from './components/AppShell';
 import { PrivacyPage } from './app/PrivacyPage';
-import { FileDock } from './features/uploads/FileDock';
 import { queryClient } from './app/queryClient';
 import {
   isWorkspaceView,
@@ -22,6 +29,11 @@ import {
   type WorkspaceView,
 } from './app/shellStore';
 import { appTheme } from './app/theme';
+import { TaskSidebar } from './features/tasks/TaskSidebar';
+import { TaskStatusLabel } from './features/tasks/taskStatus';
+import { FileDock } from './features/uploads/FileDock';
+import type { UploadItem } from './features/uploads/FileDockItem';
+import { getTaskDetail } from './lib/api/client';
 
 const VIEW_OPTIONS: { label: string; value: WorkspaceView }[] = [
   { label: '对话', value: 'conversation' },
@@ -51,47 +63,38 @@ function WorkspacePage({ taskId }: { taskId?: string }) {
   const activeView = useShellStore((state) => state.activeView);
   const setActiveView = useShellStore((state) => state.setActiveView);
   const content = VIEW_CONTENT[activeView];
+  const [uploadIds, setUploadIds] = useState<string[]>([]);
+  const uploadItemsChanged = useCallback((items: UploadItem[]) => {
+    setUploadIds(
+      items
+        .filter(
+          (item) =>
+            !item.localRejected &&
+            item.record?.status === 'validated',
+        )
+        .map((item) => item.record!.upload_id),
+    );
+  }, []);
+  const taskQuery = useQuery({
+    queryKey: ['task', taskId],
+    queryFn: () => getTaskDetail(taskId!),
+    enabled: Boolean(taskId),
+  });
+  const pageTitle =
+    taskQuery.data?.title ?? (taskId ? '任务工作台' : '新建任务');
 
   return (
     <AppShell
-      sidebar={
-        <>
-          <Link className="shell-brand" to="/tasks">
-            <span className="shell-brand-mark">D</span>
-            <span>
-              DocAgent
-              <br />
-              <span className="shell-brand-sub">文档智能工作台</span>
-            </span>
-          </Link>
-          <nav className="shell-body" aria-label="主要导航">
-            <Link
-              className={`shell-nav-item ${taskId ? '' : 'active'}`}
-              to="/tasks"
-            >
-              任务工作台
-            </Link>
-            <Link className="shell-nav-item" to="/privacy">
-              隐私说明
-            </Link>
-            <div className="shell-section-title shell-section-spaced">
-              当前任务
-            </div>
-            <div className="shell-empty">
-              {taskId ? '任务已打开' : '暂无进行中的任务'}
-            </div>
-          </nav>
-          <div className="shell-footer">
-            本地处理 · 数据保存在本机
-          </div>
-        </>
-      }
+      sidebar={<TaskSidebar selectedTaskId={taskId} uploadIds={uploadIds} />}
       center={
         <>
           <div className="panel-header">
-            <h1 className="panel-title">
-              {taskId ? '任务工作台' : '新建任务'}
-            </h1>
+            <h1 className="panel-title">{pageTitle}</h1>
+            {taskQuery.data ? (
+              <span className="task-header-status">
+                <TaskStatusLabel status={taskQuery.data.status} />
+              </span>
+            ) : null}
             <Tag color="blue">本地工作台</Tag>
             <Segmented
               className="workspace-switcher"
@@ -103,6 +106,25 @@ function WorkspacePage({ taskId }: { taskId?: string }) {
             />
           </div>
           <div className="panel-content">
+            {taskQuery.isError ? (
+              <Alert
+                className="task-detail-error"
+                type="error"
+                showIcon
+                message="任务详情加载失败"
+                action={
+                  <Button
+                    type="link"
+                    size="small"
+                    icon={<ReloadOutlined />}
+                    aria-label="重试加载任务详情"
+                    onClick={() => void taskQuery.refetch()}
+                  >
+                    重试
+                  </Button>
+                }
+              />
+            ) : null}
             {taskId || activeView !== 'conversation' ? (
               <div className="panel-placeholder">
                 <div>
@@ -111,7 +133,7 @@ function WorkspacePage({ taskId }: { taskId?: string }) {
                 </div>
               </div>
             ) : (
-              <FileDock />
+              <FileDock onItemsChange={uploadItemsChanged} />
             )}
           </div>
         </>
