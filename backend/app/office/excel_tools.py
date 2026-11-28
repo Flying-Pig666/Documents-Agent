@@ -92,10 +92,8 @@ def excel_read_summary(xlsx_path: str) -> dict[str, Any]:
                 return fail(CODE_INVALID_ARGUMENT, f"总行数超过限制 {MAX_ROWS_LIMIT}")
 
             # 手动拼接 dimensions，避免直接读取 ws.dimensions 报错
-            if max_r > 0 and max_c > 0:
-                dims = f"A1:{get_column_letter(max_c)}{max_r}"
-            else:
-                dims = "A1:A1"
+            # 修复 CI 报错的 SIM108：将 if-else 改为三元表达式
+            dims = f"A1:{get_column_letter(max_c)}{max_r}" if max_r > 0 and max_c > 0 else "A1:A1"
             
             # 提取图表信息
             chart_count = len(getattr(ws, "_charts", []))
