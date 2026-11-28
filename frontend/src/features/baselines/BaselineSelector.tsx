@@ -1,3 +1,4 @@
+import { useEffect } from 'react';
 import { Alert, Checkbox, Empty, Tag } from 'antd';
 
 import type { BaseRef } from '../../lib/api/types';
@@ -6,6 +7,7 @@ import {
   describeSize,
   findCandidate,
   type BaselineCandidate,
+  validSelectedRefs,
 } from './baselines';
 import './baselines.css';
 
@@ -38,11 +40,19 @@ export function BaselineSelector({
   const originals = candidates.filter((c) => c.origin === 'uploaded_file');
   const results = candidates.filter((c) => c.origin === 'artifact');
 
+  const normalizedValue = validSelectedRefs(value, candidates);
+  const normalizedKey = refsKey(normalizedValue);
+  const valueKey = refsKey(value);
+
+  useEffect(() => {
+    if (valueKey !== normalizedKey) onChange(normalizedValue);
+  }, [normalizedKey, normalizedValue, onChange, valueKey]);
+
   const toggle = (ref: BaseRef, checked: boolean) => {
     const next = checked
       ? [...value, ref]
       : value.filter((selected) => !sameRef(selected, ref));
-    onChange(next);
+    onChange(validSelectedRefs(next, candidates));
   };
 
   const check = checkBaselineForSubmit({
@@ -106,6 +116,10 @@ export function BaselineSelector({
       ) : null}
     </section>
   );
+}
+
+function refsKey(refs: BaseRef[]): string {
+  return refs.map(refKey).join('|');
 }
 
 /** 供上层判断某引用是否仍有效（防跨任务/过期引用）。 */

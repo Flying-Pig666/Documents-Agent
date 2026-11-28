@@ -21,6 +21,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/artifacts/{artifact_id}/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Preview */
+        get: operations["get_preview_api_v1_artifacts__artifact_id__preview_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/artifacts/{artifact_id}/preview/pages/{page}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Preview Page */
+        get: operations["get_preview_page_api_v1_artifacts__artifact_id__preview_pages__page__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/result-groups/{result_group_id}/download": {
         parameters: {
             query?: never;
@@ -738,6 +772,211 @@ export interface components {
             /** Job Count */
             job_count: number;
         };
+        /** PreviewColumnStatistics */
+        PreviewColumnStatistics: {
+            /** Average */
+            average?: number | null;
+            /** Key */
+            key: string;
+            /** Max */
+            max?: number | null;
+            /** Min */
+            min?: number | null;
+            /** Missing Count */
+            missing_count: number;
+            /** Non Empty Count */
+            non_empty_count: number;
+            /** Numeric Count */
+            numeric_count: number;
+            /** Sum */
+            sum?: number | null;
+            /** Title */
+            title: string;
+            /**
+             * Type
+             * @enum {string}
+             */
+            type: "text" | "number" | "date" | "boolean" | "empty";
+        };
+        /** PreviewConversionNote */
+        PreviewConversionNote: {
+            /** Fidelity */
+            fidelity?: string | null;
+            /** Losses */
+            losses?: string[];
+            /** Source Format */
+            source_format: string;
+            /** Target Format */
+            target_format: string;
+        };
+        /** PreviewImageMeta */
+        PreviewImageMeta: {
+            /** Color Mode */
+            color_mode?: string | null;
+            /** Has Alpha */
+            has_alpha?: boolean | null;
+            /** Large Url */
+            large_url?: string | null;
+            /** Logical Height */
+            logical_height: number;
+            /** Logical Width */
+            logical_width: number;
+            /** Ocr Regions */
+            ocr_regions?: components["schemas"]["PreviewOcrRegion"][];
+            /** Orientation */
+            orientation?: number | null;
+            /** Source Height */
+            source_height?: number | null;
+            /** Source Width */
+            source_width?: number | null;
+            /** Thumbnail Url */
+            thumbnail_url: string;
+        };
+        /** PreviewManifest */
+        PreviewManifest: {
+            /**
+             * Artifact Id
+             * Format: uuid
+             */
+            artifact_id: string;
+            /** Content Sha256 */
+            content_sha256: string;
+            conversion?: components["schemas"]["PreviewConversionNote"] | null;
+            image?: components["schemas"]["PreviewImageMeta"] | null;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "pages" | "table" | "text" | "image";
+            /** Page Count */
+            page_count?: number | null;
+            /** Pages */
+            pages?: components["schemas"]["PreviewPageEntry"][];
+            /** Sheets */
+            sheets?: components["schemas"]["PreviewSheetSummary"][];
+            table?: components["schemas"]["PreviewTablePage"] | null;
+            /** Text Blocks */
+            text_blocks?: components["schemas"]["PreviewTextBlock"][];
+            /** Warnings */
+            warnings?: components["schemas"]["PreviewWarning"][];
+        };
+        /** PreviewOcrRegion */
+        PreviewOcrRegion: {
+            /** Confidence */
+            confidence: number;
+            /** Height */
+            height: number;
+            /** Text */
+            text: string;
+            /** Width */
+            width: number;
+            /** X */
+            x: number;
+            /** Y */
+            y: number;
+        };
+        /** PreviewPageEntry */
+        PreviewPageEntry: {
+            /** Height */
+            height?: number | null;
+            /** Label */
+            label: string;
+            /** Page */
+            page: number;
+            /** Thumbnail Url */
+            thumbnail_url: string;
+            /** Width */
+            width?: number | null;
+        };
+        /** PreviewSheetSummary */
+        PreviewSheetSummary: {
+            /** Column Count */
+            column_count: number;
+            /** Index */
+            index: number;
+            /** Name */
+            name: string;
+            /** Row Count */
+            row_count: number;
+        };
+        /** PreviewTableColumn */
+        PreviewTableColumn: {
+            /** Key */
+            key: string;
+            /** Title */
+            title: string;
+            /**
+             * Type
+             * @enum {string}
+             */
+            type: "text" | "number" | "date" | "boolean" | "empty";
+        };
+        /** PreviewTablePage */
+        PreviewTablePage: {
+            /** Columns */
+            columns: components["schemas"]["PreviewTableColumn"][];
+            /**
+             * Header Truncated
+             * @default false
+             */
+            header_truncated: boolean;
+            /** Next Cursor */
+            next_cursor?: string | null;
+            /** Page */
+            page: number;
+            /** Page Size */
+            page_size: number;
+            /** Rows */
+            rows: string[][];
+            /** Sheet Name */
+            sheet_name?: string | null;
+            statistics: components["schemas"]["PreviewTableStatistics"];
+            /** Total Rows */
+            total_rows: number;
+        };
+        /** PreviewTableStatistics */
+        PreviewTableStatistics: {
+            /** Column Count */
+            column_count: number;
+            /** Columns */
+            columns?: components["schemas"]["PreviewColumnStatistics"][];
+            /** Empty Cell Count */
+            empty_cell_count: number;
+            /** Filled Cell Count */
+            filled_cell_count: number;
+            /** Numeric Cell Count */
+            numeric_cell_count: number;
+            /** Row Count */
+            row_count: number;
+        };
+        /** PreviewTextBlock */
+        PreviewTextBlock: {
+            /** Block Id */
+            block_id: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "heading" | "paragraph" | "list_item" | "code" | "quote" | "divider";
+            /** Level */
+            level?: number | null;
+            /** Source Line */
+            source_line: number;
+            /** Text */
+            text: string;
+        };
+        /** PreviewWarning */
+        PreviewWarning: {
+            /** Code */
+            code: string;
+            /** Message */
+            message: string;
+            /**
+             * Severity
+             * @enum {string}
+             */
+            severity: "info" | "warning" | "error";
+        };
         /** ResultGroupSummary */
         ResultGroupSummary: {
             /** Artifact Ids */
@@ -1240,6 +1479,74 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_preview_api_v1_artifacts__artifact_id__preview_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                artifact_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PreviewManifest"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_preview_page_api_v1_artifacts__artifact_id__preview_pages__page__get: {
+        parameters: {
+            query?: {
+                sheet?: string | null;
+            };
+            header?: never;
+            path: {
+                artifact_id: string;
+                page: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Preview table page JSON or image bytes. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PreviewTablePage"];
+                    "image/jpeg": string;
+                    "image/png": string;
+                    "image/webp": string;
                 };
             };
             /** @description Validation Error */

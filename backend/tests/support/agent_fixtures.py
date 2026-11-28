@@ -258,6 +258,32 @@ def intent_payload(
     }
 
 
+def generation_structure(
+    *,
+    target_format: str = "docx",
+    title: str = "季度经营报告",
+) -> dict[str, Any]:
+    """A GenerationSpec payload that passes the T57 contract."""
+
+    return {
+        "title": title,
+        "target_format": target_format,
+        "sections": [
+            {
+                "heading": "执行摘要",
+                "paragraphs": ["本季度收入同比增长 12%。"],
+            },
+            {
+                "heading": "指标表",
+                "table": {
+                    "columns": ["部门", "金额"],
+                    "rows": [["销售部", "1000"], ["市场部", "800"]],
+                },
+            },
+        ],
+    }
+
+
 def clarification_payload(question: str = "要修改哪个工作表？") -> dict[str, Any]:
     return {
         "required": True,

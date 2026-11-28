@@ -23,7 +23,7 @@ from functools import partial
 from typing import TypeVar
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.agent.orchestrator import JobPlanEntry, TurnOrchestrator, TurnPlanResult
@@ -40,7 +40,7 @@ from app.api.schemas.events import (
 from app.api.schemas.tasks import DependencyState, JobStatus, TaskStatus, TurnStatus
 from app.application.events import append_event
 from app.infrastructure.clock import Clock
-from app.infrastructure.db.models.job import Job, JobInput
+from app.infrastructure.db.models.job import Job, JobAttempt, JobInput
 from app.infrastructure.db.models.task import Task, TaskTurn
 from app.infrastructure.model_gateway import ModelGateway
 from app.scheduling.aggregation import (
@@ -88,6 +88,7 @@ class ReadyJob:
     artifact_slot: str | None
     target_format: str | None
     execution_spec: dict[str, object]
+    attempt_count: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -284,15 +285,23 @@ class WorkerRunner:
             ready = self._claim_ready_job(claimed.task_id, claimed.turn_id)
             if ready is None:
                 return tuple(executed), False
+            attempt_id, attempt_no = self._open_attempt(claimed, ready)
             try:
                 outcome = await self._await_with_heartbeat(
                     claimed.task_id,
-                    partial(self._execute, claimed, ready),
+                    partial(
+                        self._execute,
+                        claimed,
+                        ready,
+                        attempt_id,
+                        attempt_no,
+                    ),
                 )
             except LeaseLostError:
                 _log.warning("lease lost while running job %s", ready.job_row_id)
+                self._close_attempt(attempt_id, "interrupted", None)
                 return tuple(executed), True
-            self._record_outcome(claimed, ready, outcome)
+            self._record_outcome(claimed, ready, outcome, attempt_id)
             executed.append(ready.job_row_id)
 
     def _claim_ready_job(
@@ -325,13 +334,63 @@ class WorkerRunner:
                         artifact_slot=job.artifact_slot,
                         target_format=job.target_format,
                         execution_spec=dict(job.execution_spec_json),
+                        attempt_count=job.attempt_count,
                     )
         return None
+
+    def _open_attempt(
+        self,
+        claimed: ClaimedTask,
+        ready: ReadyJob,
+    ) -> tuple[str, int]:
+        """Open a fresh ``job_attempts`` row for this execution (Design 5.9.5)."""
+
+        now = self._clock.now()
+        with self._session_factory() as session:
+            persisted_max = session.scalar(
+                select(func.max(JobAttempt.attempt_no)).where(
+                    JobAttempt.job_id == ready.job_row_id,
+                ),
+            )
+            attempt_no = (persisted_max or 0) + 1
+            attempt = JobAttempt(
+                job_id=ready.job_row_id,
+                attempt_no=attempt_no,
+                status="running",
+                started_at=now,
+            )
+            session.add(attempt)
+            job = session.get(Job, ready.job_row_id)
+            if job is not None:
+                job.attempt_count = attempt_no
+            session.flush()
+            attempt_id = attempt.id
+            session.commit()
+            return attempt_id, attempt_no
+
+    def _close_attempt(
+        self,
+        attempt_id: str,
+        status: str,
+        error: dict[str, object] | None,
+    ) -> None:
+        now = self._clock.now()
+        with self._session_factory() as session:
+            attempt = session.get(JobAttempt, attempt_id)
+            if attempt is None:
+                return
+            attempt.status = status
+            attempt.finished_at = now
+            if error is not None:
+                attempt.error_json = dict(error)
+            session.commit()
 
     async def _execute(
         self,
         claimed: ClaimedTask,
         ready: ReadyJob,
+        attempt_id: str,
+        attempt_no: int,
     ) -> JobExecutionOutcome:
         executor = self._executor
         if executor is None:
@@ -346,6 +405,8 @@ class WorkerRunner:
             artifact_slot=ready.artifact_slot,
             target_format=ready.target_format,
             execution_spec=ready.execution_spec,
+            attempt_id=attempt_id,
+            attempt_no=attempt_no,
             frozen_inputs=self._frozen_inputs(ready.job_row_id),
         )
         try:
@@ -370,6 +431,7 @@ class WorkerRunner:
         claimed: ClaimedTask,
         ready: ReadyJob,
         outcome: JobExecutionOutcome,
+        attempt_id: str,
     ) -> None:
         now = self._clock.now()
         severity = {
@@ -383,7 +445,16 @@ class WorkerRunner:
                 return
             row.status = outcome.job_status.value
             row.finished_at = now
-            row.attempt_count += 1
+            attempt = session.get(JobAttempt, attempt_id)
+            if attempt is not None:
+                row.attempt_count = attempt.attempt_no
+                attempt.status = outcome.status
+                attempt.finished_at = now
+                if outcome.status == "failed":
+                    attempt.error_json = {
+                        "code": outcome.error_code or "TOOL_FAILED",
+                        "message": outcome.error_message or outcome.summary,
+                    }
             if outcome.warning_codes:
                 row.warning_codes_json = sorted(
                     {*row.warning_codes_json, *outcome.warning_codes},

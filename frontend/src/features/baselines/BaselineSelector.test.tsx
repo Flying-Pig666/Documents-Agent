@@ -1,6 +1,11 @@
 // @vitest-environment jsdom
 
-import { cleanup, render, screen } from '@testing-library/react';
+import {
+  cleanup,
+  render,
+  screen,
+  waitFor,
+} from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { BaseRef } from '../../lib/api/types';
@@ -72,5 +77,25 @@ describe('BaselineSelector', () => {
       <BaselineSelector candidates={[]} value={[]} onChange={() => undefined} />,
     );
     expect(screen.getByText(/暂无可选基准/)).toBeTruthy();
+  });
+
+  it('drops stale refs before exposing the controlled selection', async () => {
+    const onChange = vi.fn();
+    render(
+      <BaselineSelector
+        candidates={originals}
+        value={[
+          { kind: 'uploaded_file', id: 'file-1' },
+          { kind: 'artifact', id: 'art-stale' },
+        ]}
+        onChange={onChange}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(onChange).toHaveBeenCalledWith([
+        { kind: 'uploaded_file', id: 'file-1' },
+      ]);
+    });
   });
 });

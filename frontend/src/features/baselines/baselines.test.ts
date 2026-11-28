@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import type { TaskDetail } from '../../lib/api/types';
 import {
   checkBaselineForSubmit,
+  defaultBaselineRefs,
   hasAnyCandidate,
   isValidBaseline,
   listBaselineCandidates,
@@ -44,7 +45,7 @@ describe('listBaselineCandidates', () => {
     expect(candidates[0].label).toBe('报告.docx');
   });
 
-  it('includes only published artifacts as result baselines', () => {
+  it('includes only published result artifacts as result baselines', () => {
     const detail = makeDetail({
       artifacts: [
         {
@@ -56,6 +57,26 @@ describe('listBaselineCandidates', () => {
           size_bytes: 4096,
           state: 'published',
           published_at: '2026-11-28T01:00:00Z',
+        },
+        {
+          artifact_id: 'art-preview',
+          job_id: 'job-preview',
+          kind: 'preview',
+          format: 'docx',
+          sha256: 'hp',
+          size_bytes: 8192,
+          state: 'published',
+          published_at: '2026-11-28T02:00:00Z',
+        },
+        {
+          artifact_id: 'art-page-image',
+          job_id: 'job-page',
+          kind: 'page_image',
+          format: 'png',
+          sha256: 'hi',
+          size_bytes: 16384,
+          state: 'published',
+          published_at: '2026-11-28T03:00:00Z',
         },
         {
           artifact_id: 'art-staged',
@@ -93,6 +114,128 @@ describe('listBaselineCandidates', () => {
     const candidates = listBaselineCandidates(detail);
     expect(candidates).toHaveLength(1);
     expect(candidates[0].ref).toEqual({ kind: 'artifact', id: 'art-published' });
+  });
+
+  it('orders published results newest-first and gives same-format versions distinct labels', () => {
+    const detail = makeDetail({
+      artifacts: [
+        {
+          artifact_id: 'art-old-result',
+          job_id: 'job-old',
+          kind: 'result',
+          format: 'docx',
+          sha256: 'old',
+          size_bytes: 1024,
+          state: 'published',
+          published_at: '2026-11-28T08:00:00Z',
+        },
+        {
+          artifact_id: 'art-preview',
+          job_id: 'job-preview',
+          kind: 'preview',
+          format: 'docx',
+          sha256: 'preview',
+          size_bytes: 2048,
+          state: 'published',
+          published_at: '2026-11-28T10:00:00Z',
+        },
+        {
+          artifact_id: 'art-page-image',
+          job_id: 'job-page',
+          kind: 'page_image',
+          format: 'png',
+          sha256: 'page',
+          size_bytes: 3072,
+          state: 'published',
+          published_at: '2026-11-28T11:00:00Z',
+        },
+        {
+          artifact_id: 'art-new-result',
+          job_id: 'job-new',
+          kind: 'result',
+          format: 'docx',
+          sha256: 'new',
+          size_bytes: 4096,
+          state: 'published',
+          published_at: '2026-11-28T09:00:00Z',
+        },
+      ],
+      result_groups: [
+        {
+          result_group_id: '11111111-1111-1111-1111-111111111111',
+          job_id: 'job-old',
+          target_format: 'docx',
+          label: '第一版修订',
+          artifact_ids: ['art-old-result'],
+          state: 'published',
+        },
+        {
+          result_group_id: '22222222-2222-2222-2222-222222222222',
+          job_id: 'job-new',
+          target_format: 'docx',
+          label: '第二版修订',
+          artifact_ids: ['art-new-result'],
+          state: 'published',
+        },
+      ],
+    });
+
+    const results = listBaselineCandidates(detail).filter(
+      (candidate) => candidate.origin === 'artifact',
+    );
+
+    expect(results.map((candidate) => candidate.ref.id)).toEqual([
+      'art-new-result',
+      'art-old-result',
+    ]);
+    expect(results.map((candidate) => candidate.label)).toEqual([
+      '第二版修订 · #art-new-',
+      '第一版修订 · #art-old-',
+    ]);
+    expect(new Set(results.map((candidate) => candidate.label)).size).toBe(2);
+  });
+
+  it('defaults to the newest valid published result', () => {
+    const candidates = listBaselineCandidates(
+      makeDetail({
+        uploaded_files: [
+          {
+            file_id: 'file-1',
+            upload_id: 'upload-1',
+            original_name: '报告.docx',
+            format: 'docx',
+            size_bytes: 2048,
+            sha256: 'abc',
+          },
+        ],
+        artifacts: [
+          {
+            artifact_id: 'art-old',
+            job_id: 'job-old',
+            kind: 'result',
+            format: 'docx',
+            sha256: 'old',
+            size_bytes: 4096,
+            state: 'published',
+            published_at: '2026-11-28T08:00:00Z',
+          },
+          {
+            artifact_id: 'art-new',
+            job_id: 'job-new',
+            kind: 'result',
+            format: 'pdf',
+            sha256: 'new',
+            size_bytes: 8192,
+            state: 'published',
+            published_at: '2026-11-28T09:00:00Z',
+          },
+        ],
+      }),
+    );
+
+    expect(defaultBaselineRefs(candidates)).toEqual([
+      { kind: 'artifact', id: 'art-new' },
+    ]);
   });
 
   it('returns empty list when detail is missing', () => {
@@ -180,11 +323,15 @@ describe('checkBaselineForSubmit', () => {
   it('allows a modifying request once a valid baseline is selected', () => {
     const check = checkBaselineForSubmit({
       requiresBaseline: true,
-      selected: [{ kind: 'uploaded_file', id: 'file-1' }],
+      selected: [
+        { kind: 'uploaded_file', id: 'file-1' },
+        { kind: 'artifact', id: 'art-stale' },
+      ],
       candidates,
     });
     expect(check.ready).toBe(true);
     expect(check.reason).toBeNull();
+    expect(check.refs).toEqual([{ kind: 'uploaded_file', id: 'file-1' }]);
   });
 
   it('does not require a baseline for non-modifying requests', () => {
@@ -194,5 +341,6 @@ describe('checkBaselineForSubmit', () => {
       candidates,
     });
     expect(check.ready).toBe(true);
+    expect(check.refs).toEqual([]);
   });
 });

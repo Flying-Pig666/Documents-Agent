@@ -26,6 +26,11 @@ from app.scheduling.capabilities import (
     CapabilityDirectory,
 )
 from app.scheduling.errors import ClarificationRequired, PlanValidationError
+from app.scheduling.generation import (
+    GenerationSpec,
+    parse_generation_spec,
+    spec_payload,
+)
 from app.scheduling.plan import (
     JobDag,
     PlanInputRef,
@@ -278,13 +283,95 @@ class PlanCompiler:
         if TaskKind.GENERATE_FROM_SCRATCH not in kinds:
             return [], previous
         intent = request.intent
-        if intent.generation.structure is None:
+        spec = parse_generation_spec(intent.generation.structure)
+        outputs = list(intent.outputs)
+        if not outputs:
+            outputs = [IntentOutput(label=spec.title, format=spec.target_format)]
+        requested_formats = {output.format for output in outputs}
+        if spec.target_format not in requested_formats:
             raise PlanValidationError(
                 ErrorCode.GENERATION_SPEC_INVALID,
-                "从零生成缺少结构化生成规格",
-                details={"generation_requested": intent.generation.requested},
+                "generation spec target must be one of the requested outputs",
+                details={
+                    "spec_target_format": spec.target_format.value,
+                    "output_format": outputs[0].format.value,
+                    "output_formats": sorted(
+                        item.value for item in requested_formats
+                    ),
+                },
             )
-        output = self._output_for(intent, request.files)
+
+        jobs: list[PlanJob] = []
+        latest = previous
+        for index, output in enumerate(outputs, start=1):
+            generated_jobs, _ = self._generate_jobs_single(
+                request,
+                kinds,
+                previous,
+                output_override=output,
+                allow_format_override=True,
+            )
+            generate_id = f"generate-{index}"
+            convert_id = f"convert-{index}"
+            id_map = {
+                job.job_id: generate_id
+                if job.job_type is JobType.GENERATE_FROM_SCRATCH
+                else convert_id
+                for job in generated_jobs
+            }
+            for job in generated_jobs:
+                remapped = job.model_copy(
+                    update={
+                        "job_id": id_map[job.job_id],
+                        "depends_on": [id_map.get(item, item) for item in job.depends_on],
+                        "input_refs": [
+                            ref.model_copy(
+                                update={"id": id_map.get(ref.id, ref.id)},
+                            )
+                            if ref.kind == "job_artifact"
+                            else ref
+                            for ref in job.input_refs
+                        ],
+                        "output": (
+                            job.output.model_copy(
+                                update={
+                                    "artifact_slot": (
+                                        f"{id_map[job.job_id]}-output"
+                                    ),
+                                },
+                            )
+                            if job.output is not None
+                            else None
+                        ),
+                    },
+                )
+                jobs.append(remapped)
+                latest = remapped.job_id
+        return jobs, latest
+
+    def _generate_jobs_single(
+        self,
+        request: CompileInput,
+        kinds: set[TaskKind],
+        previous: str | None,
+        *,
+        output_override: IntentOutput | None = None,
+        allow_format_override: bool = False,
+    ) -> tuple[list[PlanJob], str | None]:
+        if TaskKind.GENERATE_FROM_SCRATCH not in kinds:
+            return [], previous
+        intent = request.intent
+        spec = parse_generation_spec(intent.generation.structure)
+        output = output_override or self._output_for(intent, request.files)
+        if not allow_format_override and output.format is not spec.target_format:
+            raise PlanValidationError(
+                ErrorCode.GENERATION_SPEC_INVALID,
+                "生成规格的目标格式与意图声明的输出格式不一致",
+                details={
+                    "spec_target_format": spec.target_format.value,
+                    "output_format": output.format.value,
+                },
+            )
         generation_format = (
             PDF_SPLIT_SOURCE
             if output.format is SupportedFormat.PDF
@@ -294,12 +381,9 @@ class PlanCompiler:
             raise PlanValidationError(
                 ErrorCode.GENERATION_SPEC_INVALID,
                 f"不能直接生成 {generation_format.value}，必须拆为生成加转换",
-                details={"target_format": output.format.value},
+                details={"target_format": spec.target_format.value},
             )
-        source_ids = set(intent.generation.source_file_ids)
-        sources = tuple(
-            profile for profile in request.files if profile.file_id in source_ids
-        )
+        sources = self._generation_sources(request, spec, intent.generation.source_file_ids)
         jobs = [
             PlanJob(
                 job_id="generate-1",
@@ -314,8 +398,12 @@ class PlanCompiler:
                 operation=PlanOperation(
                     tool=GENERATE_TOOL,
                     arguments={
-                        "structure": intent.generation.structure,
+                        "generation_spec": spec_payload(
+                            spec,
+                            target_format=generation_format,
+                        ),
                         "output_label": output.label,
+                        "requested_target_format": output.format.value,
                     },
                     expected_effect="按生成规格构建单一新文件",
                 ),
@@ -337,6 +425,27 @@ class PlanCompiler:
             )
             latest = "convert-1"
         return jobs, latest
+
+    @staticmethod
+    def _generation_sources(
+        request: CompileInput,
+        spec: GenerationSpec,
+        intent_source_ids: list[UUID],
+    ) -> tuple[FileProfile, ...]:
+        """Sources for a generation job: declared files only, and they must exist."""
+
+        declared = {profile.file_id for profile in request.files}
+        requested = {*intent_source_ids, *spec.source_file_ids}
+        unknown = sorted(str(item) for item in requested - declared)
+        if unknown:
+            raise PlanValidationError(
+                ErrorCode.JOB_INPUT_UNAVAILABLE,
+                "从零生成引用了任务中不存在的来源文件",
+                details={"unknown_file_ids": unknown},
+            )
+        return tuple(
+            profile for profile in request.files if profile.file_id in requested
+        )
 
     def _compose_job(
         self,
