@@ -321,7 +321,7 @@ describe('TaskEventController', () => {
     const recovery = controller.rewindAndRecover();
     await controller.consume(clarificationEvent);
     resolveRecovery(taskDetail('running'));
-    await recovery;
+    await expect(recovery).resolves.toBe('superseded');
 
     expect(
       queryClient.getQueryData<TaskDetail>(
@@ -345,7 +345,7 @@ describe('TaskEventController', () => {
       loadTaskDetail,
     });
 
-    await controller.recoverTaskDetail();
+    await expect(controller.recoverTaskDetail()).resolves.toBe('applied');
 
     expect(
       queryClient.getQueryData<TaskDetail>(

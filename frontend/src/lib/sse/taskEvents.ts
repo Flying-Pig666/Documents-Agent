@@ -26,6 +26,8 @@ export type TaskEventConsumption =
   | 'finished'
   | 'foreign-task';
 
+export type TaskDetailRecovery = 'applied' | 'superseded';
+
 interface TaskEventControllerOptions {
   loadTaskDetail?: (taskId: string) => Promise<TaskDetail>;
 }
@@ -131,13 +133,13 @@ export class TaskEventController {
     return this.cursor.value;
   }
 
-  async rewindAndRecover(): Promise<void> {
+  async rewindAndRecover(): Promise<TaskDetailRecovery> {
     this.cursor.rewind();
-    await this.restoreTaskDetail();
+    return this.restoreTaskDetail();
   }
 
-  async recoverTaskDetail(): Promise<void> {
-    await this.restoreTaskDetail();
+  async recoverTaskDetail(): Promise<TaskDetailRecovery> {
+    return this.restoreTaskDetail();
   }
 
   async consume(event: ExecutionEvent): Promise<TaskEventConsumption> {
@@ -243,17 +245,18 @@ export class TaskEventController {
     if (recoveryError !== undefined) throw recoveryError;
   }
 
-  private async restoreTaskDetail(): Promise<void> {
+  private async restoreTaskDetail(): Promise<TaskDetailRecovery> {
     const generation = ++this.recoveryGeneration;
     await this.queryClient.cancelQueries({
       queryKey: TASK_EVENT_QUERY_KEYS.detail(this.taskId),
       exact: true,
     });
     const detail = await this.loadTaskDetail(this.taskId);
-    if (generation !== this.recoveryGeneration) return;
+    if (generation !== this.recoveryGeneration) return 'superseded';
     this.queryClient.setQueryData(
       TASK_EVENT_QUERY_KEYS.detail(this.taskId),
       detail,
     );
+    return 'applied';
   }
 }

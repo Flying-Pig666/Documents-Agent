@@ -68,10 +68,16 @@ export function useTaskEvents(
         : controller.recoverTaskDetail();
 
       void recovery
-        .then(() => {
+        .then((result) => {
           if (disposed) return;
           recoveryTimer = undefined;
           recoveryAttempt = 0;
+
+          if (result === 'superseded') {
+            recoveryRequested = true;
+            startRecovery();
+            return;
+          }
 
           if (recoveryRequested) {
             startRecovery();
