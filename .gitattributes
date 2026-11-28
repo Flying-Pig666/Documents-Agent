@@ -1,0 +1,2 @@
+data/fixture/** text eol=lf
+data/fixture/samples/** -text
