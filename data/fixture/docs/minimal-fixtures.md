@@ -6,8 +6,8 @@
 ## 1. 目录结构
 
 ```
-agent-fixtures-package/
-├── agent-fixtures/           # 7 个最小基准样例（只读）
+data/fixture/
+├── samples/                  # 7 个最小基准样例（只读）
 │   ├── txt-minimal-v01.txt
 │   ├── csv-minimal-v01.csv
 │   ├── docx-minimal-v01.docx
@@ -16,13 +16,15 @@ agent-fixtures-package/
 │   ├── pdf-minimal-v01.pdf
 │   └── png-minimal-v01.png
 ├── hash-manifest.csv         # 固定哈希清单（SHA-256）
-└── verify.ps1                # 一键校验脚本
+├── verify.ps1                # 手工校验脚本
+└── docs/
+    └── minimal-fixtures.md
 ```
 
-后续扩展目录（需要时新建，不要塞进 `agent-fixtures/`）：
+后续扩展目录（需要时新建，不要塞进 `samples/`）：
 
-- `badcases/`：异常夹具（损坏、乱码、超大、加密、空文件）
-- `export-snapshot/`：后端导出结果基准快照
+- `samples/badcases/`：异常夹具（损坏、乱码、超大、加密、空文件）
+- `expected/export-snapshot/`：后端导出结果基准快照
 
 ## 2. 命名规范（强制）
 
@@ -41,16 +43,17 @@ agent-fixtures-package/
 
 ## 3. 只读规则
 
-1. `agent-fixtures/` 内的样例**任何人不得直接修改**。
+1. `samples/` 内的样例**任何人不得直接修改**。
 2. 需要调整样例时：复制成新版本文件（`v01` → `v02`），旧件保留，`hash-manifest.csv` 新增一行。
 3. 每次清单变更必须提交 Git，提交信息写清：升了哪个夹具、为什么升。
 4. 联调 / 回归前**先跑 verify.ps1**，不通过就不测。
+5. 仓库通过 `.gitattributes` 对 `samples/` 禁用换行转换，确保 Windows 和 Linux 检出的字节一致。
 
 ## 4. 清单字段说明（hash-manifest.csv）
 
 | 列 | 含义 |
 | --- | --- |
-| `file_path` | 相对包根的路径，如 `agent-fixtures/txt-minimal-v01.txt` |
+| `file_path` | 相对 `data/fixture/` 的路径，如 `samples/txt-minimal-v01.txt` |
 | `file_name` | 文件名 |
 | `sha256_hash` | 当前文件的 SHA-256（64 位小写十六进制） |
 | `file_size` | 字节数 |
@@ -63,15 +66,15 @@ agent-fixtures-package/
 ## 5. 校验脚本用法
 
 ```powershell
-# 在本包目录下直接跑
-pwsh -File .\verify.ps1
+# 在仓库根目录直接运行；脚本会以自身目录作为默认根目录
+powershell -NoProfile -File .\data\fixture\verify.ps1
 
-# 指定包根目录
-pwsh -File .\verify.ps1 -Root D:\share\agent-fixtures-package
+# 也可以显式指定夹具根目录
+powershell -NoProfile -File .\data\fixture\verify.ps1 -Root .\data\fixture
 ```
 
 返回码：`0` 全部一致 / `1` 有不一致 / `2` 清单缺失或格式错误。
-可直接接进 CI 或回归流水线，非 0 即阻断。
+CI 还会执行 `uv run pytest backend/tests/test_fixture_manifest.py`，对清单、哈希和文件格式做离线验证。
 
 ## 6. 各夹具的预期定位
 
@@ -89,5 +92,5 @@ pwsh -File .\verify.ps1 -Root D:\share\agent-fixtures-package
 
 1. 按命名规范新建文件，内容尽量最小。
 2. 在 `hash-manifest.csv` 追加一行，`sha256_hash` 用 `Get-FileHash -Algorithm SHA256` 实算，不要手填。
-3. 跑 `verify.ps1`，确认 0 退出。
+3. 跑 `verify.ps1` 和 `uv run pytest backend/tests/test_fixture_manifest.py`，确认均通过。
 4. 提交 Git，并在群里通知三组：新增了什么夹具、测什么。

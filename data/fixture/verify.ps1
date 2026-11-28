@@ -1,6 +1,6 @@
 ﻿<#
 .SYNOPSIS
-    agent-fixtures 固定哈希校验脚本（离线执行，不联网）
+    data/fixture 固定哈希校验脚本（离线执行，不联网）
 
 .DESCRIPTION
     读取同目录下的 hash-manifest.csv，逐条比对 SHA-256 与文件大小。
@@ -9,17 +9,32 @@
     - 清单缺失或无法解析：返回 2
 
 .EXAMPLE
-    pwsh -File .\verify.ps1
+    powershell -NoProfile -File .\data\fixture\verify.ps1
 
 .EXAMPLE
-    pwsh -File .\verify.ps1 -Root D:\share\agent-fixtures-package
+    powershell -NoProfile -File .\data\fixture\verify.ps1 -Root .\data\fixture
 #>
 [CmdletBinding()]
 param(
-    [string]$Root = $PSScriptRoot
+    [string]$Root
 )
 
 $ErrorActionPreference = 'Stop'
+if ([string]::IsNullOrWhiteSpace($Root)) {
+    $Root = $PSScriptRoot
+}
+if ([string]::IsNullOrWhiteSpace($Root)) {
+    Write-Host '[FAIL] 无法确定夹具根目录，请使用 -Root 显式指定。' -ForegroundColor Red
+    exit 2
+}
+try {
+    $Root = (Resolve-Path -LiteralPath $Root -ErrorAction Stop).Path
+}
+catch {
+    Write-Host "[FAIL] 夹具根目录不存在：$Root" -ForegroundColor Red
+    exit 2
+}
+
 $ManifestPath = Join-Path $Root 'hash-manifest.csv'
 
 Write-Host "校验根目录：$Root"
@@ -39,17 +54,49 @@ catch {
     exit 2
 }
 
-if ($rows.Count -eq 0 -or -not $rows[0].PSObject.Properties['sha256_hash']) {
-    Write-Host "[FAIL] 清单为空或列名不符合规范（需含 file_path / sha256_hash / file_size）。" -ForegroundColor Red
+if ($rows.Count -eq 0) {
+    Write-Host '[FAIL] 清单为空。' -ForegroundColor Red
+    exit 2
+}
+
+$requiredColumns = @(
+    'file_path',
+    'file_name',
+    'sha256_hash',
+    'file_size',
+    'format',
+    'source',
+    'scale',
+    'version',
+    'target'
+)
+$missingColumns = @(
+    $requiredColumns |
+        Where-Object { -not $rows[0].PSObject.Properties[$_] }
+)
+if ($missingColumns.Count -gt 0) {
+    Write-Host (
+        "[FAIL] 清单缺少列：{0}" -f ($missingColumns -join ', ')
+    ) -ForegroundColor Red
     exit 2
 }
 
 $passCount = 0
 $failList  = New-Object System.Collections.Generic.List[string]
+$rootPrefix = $Root.TrimEnd('\', '/') + [System.IO.Path]::DirectorySeparatorChar
 
 foreach ($row in $rows) {
     $rel    = $row.file_path
-    $target = Join-Path $Root $rel
+    $target = [System.IO.Path]::GetFullPath((Join-Path $Root $rel))
+
+    if (-not $target.StartsWith(
+        $rootPrefix,
+        [System.StringComparison]::OrdinalIgnoreCase
+    )) {
+        Write-Host ("[FAIL] {0}  ->  路径越出夹具根目录" -f $rel) -ForegroundColor Red
+        $failList.Add("$rel  路径越界")
+        continue
+    }
 
     if (-not (Test-Path -LiteralPath $target)) {
         Write-Host ("[FAIL] {0}  ->  文件缺失" -f $rel) -ForegroundColor Red
@@ -62,6 +109,12 @@ foreach ($row in $rows) {
     $expectHash = $row.sha256_hash.ToLowerInvariant()
     $actualSize = [int64]$item.Length
     $expectSize = [int64]$row.file_size
+
+    if ($expectHash -notmatch '^[0-9a-f]{64}$') {
+        Write-Host ("[FAIL] {0}  ->  清单哈希格式无效" -f $rel) -ForegroundColor Red
+        $failList.Add("$rel  清单哈希格式无效")
+        continue
+    }
 
     if ($actualHash -eq $expectHash -and $actualSize -eq $expectSize) {
         $passCount++
