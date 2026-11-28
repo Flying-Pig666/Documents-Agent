@@ -92,6 +92,7 @@ export function subscribeEvents(
   afterEventId: number,
   onEvent: (event: ExecutionEvent) => void,
   onError: (message: string) => void,
+  onOpen?: () => void,
 ): EventSubscription {
   const source = new EventSource(ROUTES.events(taskId, afterEventId), { withCredentials: true });
   const handler = (raw: Event): void => {
@@ -100,6 +101,7 @@ export function subscribeEvents(
     catch { /* 单个坏事件不中断整条流 */ }
   };
   EXECUTION_EVENT_TYPES.forEach((name) => source.addEventListener(name, handler));
+  source.onopen = () => onOpen?.();
   source.onerror = () => {
     onError('SSE 连接中断，将自动尝试续传');
   };

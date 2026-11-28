@@ -1,0 +1,214 @@
+import type { QueryClient } from '@tanstack/react-query';
+
+import { EventCursor } from '../api/eventAdapter';
+import { getTaskDetail } from '../api/client';
+import type {
+  ExecutionEvent,
+  TaskDetail,
+  TaskStatus,
+  TaskSummary,
+} from '../api/types';
+
+export const TASK_EVENT_QUERY_KEYS = {
+  detail: (taskId: string) => ['task', taskId] as const,
+  taskData: (taskId: string) => ['task', taskId] as const,
+  list: ['tasks'] as const,
+  timeline: (taskId: string) => ['task-events', taskId] as const,
+};
+
+export type TaskEventConsumption =
+  | 'accepted'
+  | 'duplicate'
+  | 'gap'
+  | 'out-of-order'
+  | 'heartbeat'
+  | 'finished'
+  | 'foreign-task';
+
+interface TaskEventControllerOptions {
+  loadTaskDetail?: (taskId: string) => Promise<TaskDetail>;
+}
+
+interface TaskListCache {
+  pages: {
+    items: TaskSummary[];
+  }[];
+}
+
+function taskStatusForEvent(
+  event: ExecutionEvent,
+): TaskStatus | undefined {
+  switch (event.type) {
+    case 'task.queued':
+      return 'queued';
+    case 'task.started':
+      return 'running';
+    case 'clarification.required':
+      return 'awaiting_clarification';
+    case 'task.finished':
+      return event.data.task_status;
+    default:
+      return undefined;
+  }
+}
+
+function patchTaskDetail(
+  detail: TaskDetail,
+  event: ExecutionEvent,
+): TaskDetail {
+  const nextStatus = taskStatusForEvent(event);
+  const jobs = detail.jobs?.map((job) => {
+    if (event.job_id !== job.job_id) return job;
+
+    if (event.type === 'job.status') {
+      return {
+        ...job,
+        status: event.data.status,
+        dependency_state: event.data.dependency_state,
+      };
+    }
+    if (event.type === 'job.waiting') {
+      return {
+        ...job,
+        status: 'waiting_dependency' as const,
+        dependency_state: 'waiting' as const,
+      };
+    }
+    if (event.type === 'job.blocked') {
+      return {
+        ...job,
+        status: 'blocked' as const,
+        dependency_state: 'blocked' as const,
+        blocked_reason: event.data.blocked_reason,
+      };
+    }
+    return job;
+  });
+
+  return {
+    ...detail,
+    status: nextStatus ?? detail.status,
+    jobs,
+    updated_at: event.timestamp,
+  };
+}
+
+function mergeTimelineEvent(
+  events: ExecutionEvent[],
+  event: ExecutionEvent,
+): ExecutionEvent[] {
+  if (events.some((item) => item.seq === event.seq)) return events;
+  return [...events, event].sort((left, right) => left.seq - right.seq);
+}
+
+export class TaskEventController {
+  private readonly cursor = new EventCursor();
+  private readonly loadTaskDetail: (taskId: string) => Promise<TaskDetail>;
+
+  constructor(
+    private readonly queryClient: QueryClient,
+    private readonly taskId: string,
+    options: TaskEventControllerOptions = {},
+  ) {
+    this.loadTaskDetail =
+      options.loadTaskDetail ??
+      ((id) =>
+        queryClient.fetchQuery({
+          queryKey: TASK_EVENT_QUERY_KEYS.detail(id),
+          queryFn: () => getTaskDetail(id),
+          staleTime: 0,
+        }));
+  }
+
+  get cursorValue(): number {
+    return this.cursor.value;
+  }
+
+  async reset(): Promise<void> {
+    this.cursor.reset();
+    await this.restoreTaskDetail();
+  }
+
+  async consume(event: ExecutionEvent): Promise<TaskEventConsumption> {
+    if (event.task_id !== this.taskId) return 'foreign-task';
+
+    const disposition = this.cursor.inspect(event);
+    if (disposition === 'heartbeat') return 'heartbeat';
+    if (disposition === 'duplicate') return 'duplicate';
+    if (disposition === 'out-of-order') {
+      await this.restoreTaskDetail();
+      return disposition;
+    }
+
+    this.updateTimeline(event);
+    this.updateTaskCaches(event);
+
+    if (disposition === 'gap') {
+      await this.restoreTaskDetail();
+      return disposition;
+    }
+
+    if (event.type === 'task.finished') {
+      await this.restoreTaskDetail();
+      await this.queryClient.invalidateQueries({
+        queryKey: TASK_EVENT_QUERY_KEYS.taskData(this.taskId),
+        refetchType: 'none',
+      });
+      await this.queryClient.invalidateQueries({
+        queryKey: TASK_EVENT_QUERY_KEYS.list,
+      });
+      return 'finished';
+    }
+
+    await this.queryClient.invalidateQueries({
+      queryKey: TASK_EVENT_QUERY_KEYS.detail(this.taskId),
+      refetchType: 'active',
+    });
+    return 'accepted';
+  }
+
+  private updateTimeline(event: ExecutionEvent): void {
+    this.queryClient.setQueryData<ExecutionEvent[]>(
+      TASK_EVENT_QUERY_KEYS.timeline(this.taskId),
+      (events = []) => mergeTimelineEvent(events, event),
+    );
+  }
+
+  private updateTaskCaches(event: ExecutionEvent): void {
+    this.queryClient.setQueryData<TaskDetail>(
+      TASK_EVENT_QUERY_KEYS.detail(this.taskId),
+      (detail) => detail && patchTaskDetail(detail, event),
+    );
+
+    const nextStatus = taskStatusForEvent(event);
+    if (!nextStatus) return;
+
+    this.queryClient.setQueriesData<TaskListCache>(
+      { queryKey: TASK_EVENT_QUERY_KEYS.list },
+      (cache) =>
+        cache && {
+          ...cache,
+          pages: cache.pages.map((page) => ({
+            ...page,
+            items: page.items.map((task) =>
+              task.task_id === this.taskId
+                ? {
+                    ...task,
+                    status: nextStatus,
+                    updated_at: event.timestamp,
+                  }
+                : task,
+            ),
+          })),
+        },
+    );
+  }
+
+  private async restoreTaskDetail(): Promise<void> {
+    const detail = await this.loadTaskDetail(this.taskId);
+    this.queryClient.setQueryData(
+      TASK_EVENT_QUERY_KEYS.detail(this.taskId),
+      detail,
+    );
+  }
+}

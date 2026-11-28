@@ -1,0 +1,162 @@
+// @vitest-environment jsdom
+
+import type { ReactNode } from 'react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { act, renderHook, waitFor } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+import type {
+  ExecutionEvent,
+  TaskDetail,
+} from '../api/types';
+import {
+  TASK_EVENT_QUERY_KEYS,
+} from './taskEvents';
+import { useTaskEvents } from './useTaskEvents';
+
+const taskId = '33333333-3333-3333-3333-333333333333';
+const turnId = '44444444-4444-4444-4444-444444444444';
+
+const startedEvent: ExecutionEvent = {
+  seq: 1,
+  type: 'task.started',
+  task_id: taskId,
+  turn_id: turnId,
+  job_id: null,
+  timestamp: '2026-11-28T08:00:01Z',
+  data: { worker_id: 'worker-1' },
+};
+
+function taskDetail(): TaskDetail {
+  return {
+    task_id: taskId,
+    title: 'SSE hook 测试',
+    status: 'queued',
+    current_turn_id: turnId,
+    aggregate: {},
+    turns: [],
+    jobs: [],
+    uploaded_files: [],
+    artifacts: [],
+    result_groups: [],
+    recent_events: [],
+    created_at: '2026-11-28T08:00:00Z',
+    updated_at: '2026-11-28T08:00:00Z',
+    started_at: null,
+    finished_at: null,
+  };
+}
+
+class FakeEventSource {
+  static instances: FakeEventSource[] = [];
+
+  onopen: ((event: Event) => void) | null = null;
+  onerror: ((event: Event) => void) | null = null;
+
+  readonly close = vi.fn();
+  private readonly handlers = new Map<string, EventListener>();
+
+  constructor(
+    readonly url: string,
+    readonly options?: EventSourceInit,
+  ) {
+    FakeEventSource.instances.push(this);
+  }
+
+  readonly addEventListener = vi.fn(
+    (type: string, listener: EventListener) => {
+      this.handlers.set(type, listener);
+    },
+  );
+
+  emit(type: string, event: ExecutionEvent): void {
+    this.handlers.get(type)?.({
+      data: JSON.stringify(event),
+    } as MessageEvent);
+  }
+}
+
+afterEach(() => {
+  FakeEventSource.instances = [];
+  vi.unstubAllGlobals();
+});
+
+describe('useTaskEvents', () => {
+  it('deduplicates replayed events and keeps the task cache current', async () => {
+    vi.stubGlobal(
+      'EventSource',
+      FakeEventSource as unknown as typeof EventSource,
+    );
+    const queryClient = new QueryClient();
+    queryClient.setQueryData(
+      TASK_EVENT_QUERY_KEYS.detail(taskId),
+      taskDetail(),
+    );
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={queryClient}>
+        {children}
+      </QueryClientProvider>
+    );
+
+    const { result, unmount } = renderHook(
+      () => useTaskEvents(taskId),
+      { wrapper },
+    );
+
+    await waitFor(() => {
+      expect(FakeEventSource.instances).toHaveLength(1);
+    });
+    const source = FakeEventSource.instances[0]!;
+    expect(source.url).toContain('after_event_id=0');
+
+    act(() => {
+      source.onopen?.(new Event('open'));
+    });
+    await waitFor(() => {
+      expect(result.current).toBe('live');
+    });
+
+    act(() => {
+      source.emit('task.started', startedEvent);
+      source.emit('task.started', startedEvent);
+    });
+
+    await waitFor(() => {
+      expect(
+        queryClient.getQueryData<TaskDetail>(
+          TASK_EVENT_QUERY_KEYS.detail(taskId),
+        )?.status,
+      ).toBe('running');
+      expect(
+        queryClient.getQueryData<ExecutionEvent[]>(
+          TASK_EVENT_QUERY_KEYS.timeline(taskId),
+        ),
+      ).toHaveLength(1);
+    });
+
+    act(() => {
+      source.onerror?.(new Event('error'));
+    });
+    expect(result.current).toBe('reconnecting');
+
+    unmount();
+    expect(source.close).toHaveBeenCalled();
+  });
+
+  it('stays idle without a selected task', () => {
+    const queryClient = new QueryClient();
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={queryClient}>
+        {children}
+      </QueryClientProvider>
+    );
+
+    const { result } = renderHook(
+      () => useTaskEvents(undefined),
+      { wrapper },
+    );
+
+    expect(result.current).toBe('idle');
+    expect(FakeEventSource.instances).toHaveLength(0);
+  });
+});
