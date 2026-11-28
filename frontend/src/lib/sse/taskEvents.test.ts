@@ -329,4 +329,28 @@ describe('TaskEventController', () => {
       )?.status,
     ).toBe('awaiting_clarification');
   });
+
+  it('applies a valid REST recovery even when the task row timestamp is older', async () => {
+    const queryClient = new QueryClient();
+    const serverDetail: TaskDetail = {
+      ...taskDetail('succeeded'),
+      updated_at: '2026-11-28T08:00:00Z',
+    };
+    const loadTaskDetail = vi.fn().mockResolvedValue(serverDetail);
+    queryClient.setQueryData(TASK_EVENT_QUERY_KEYS.detail(taskId), {
+      ...taskDetail('awaiting_clarification'),
+      updated_at: '2026-11-28T08:10:00Z',
+    });
+    const controller = new TaskEventController(queryClient, taskId, {
+      loadTaskDetail,
+    });
+
+    await controller.recoverTaskDetail();
+
+    expect(
+      queryClient.getQueryData<TaskDetail>(
+        TASK_EVENT_QUERY_KEYS.detail(taskId),
+      )?.status,
+    ).toBe('succeeded');
+  });
 });

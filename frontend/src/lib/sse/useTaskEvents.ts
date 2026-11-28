@@ -41,6 +41,62 @@ export function useTaskEvents(
     let recoveryPending = false;
     let recoveryAttempt = 0;
     let recoveryTimer: ReturnType<typeof setTimeout> | undefined;
+    let recoveryNeedsRewind = false;
+    let reconnectAfterRecovery = false;
+    let recoveryRequested = false;
+
+    const scheduleRecovery = (
+      rewind: boolean,
+      reconnect: boolean,
+    ): void => {
+      if (disposed) return;
+      recoveryNeedsRewind ||= rewind;
+      reconnectAfterRecovery ||= reconnect;
+      recoveryRequested = true;
+      setConnection('reconnecting');
+      if (!recoveryPending) startRecovery();
+    };
+
+    const startRecovery = (): void => {
+      if (disposed) return;
+      recoveryPending = true;
+      const rewind = recoveryNeedsRewind;
+      recoveryNeedsRewind = false;
+      recoveryRequested = false;
+      const recovery = rewind
+        ? controller.rewindAndRecover()
+        : controller.recoverTaskDetail();
+
+      void recovery
+        .then(() => {
+          if (disposed) return;
+          recoveryTimer = undefined;
+          recoveryAttempt = 0;
+
+          if (recoveryRequested) {
+            startRecovery();
+            return;
+          }
+
+          recoveryPending = false;
+          closedFailures = 0;
+          const shouldReconnect = reconnectAfterRecovery;
+          reconnectAfterRecovery = false;
+          if (shouldReconnect) connect(true);
+          else setConnection('live');
+        })
+        .catch(() => {
+          if (disposed) return;
+          const delay = RECOVERY_RETRY_DELAYS_MS[
+            Math.min(
+              recoveryAttempt,
+              RECOVERY_RETRY_DELAYS_MS.length - 1,
+            )
+          ]!;
+          recoveryAttempt += 1;
+          recoveryTimer = setTimeout(startRecovery, delay);
+        });
+    };
 
     const connect = (reconnecting: boolean): void => {
       if (disposed) return;
@@ -54,16 +110,20 @@ export function useTaskEvents(
             setConnection('live');
           }
           void controller.consume(event).catch(() => {
-            if (disposed || recoveryPending) return;
-            scheduleRecovery(false, false);
+            if (disposed) return;
+            scheduleRecovery(false, subscription === undefined);
           });
         },
         (_message: string, error: EventStreamError) => {
           setConnection('reconnecting');
-          if (!error.closed || recoveryPending || disposed) return;
+          if (!error.closed || disposed) return;
 
           subscription?.close();
           subscription = undefined;
+          if (recoveryPending) {
+            reconnectAfterRecovery = true;
+            return;
+          }
           if (closedFailures === 0) {
             closedFailures += 1;
             connect(true);
@@ -77,44 +137,6 @@ export function useTaskEvents(
           setConnection('live');
         },
       );
-    };
-
-    const scheduleRecovery = (
-      rewind: boolean,
-      reconnect: boolean,
-    ): void => {
-      if (disposed || recoveryPending) return;
-      recoveryPending = true;
-      setConnection('reconnecting');
-
-      const attempt = (): void => {
-        const recovery = rewind
-          ? controller.rewindAndRecover()
-          : controller.recoverTaskDetail();
-        void recovery
-          .then(() => {
-            if (disposed) return;
-            recoveryPending = false;
-            recoveryAttempt = 0;
-            recoveryTimer = undefined;
-            closedFailures = 0;
-            if (reconnect) connect(true);
-            else setConnection('live');
-          })
-          .catch(() => {
-            if (disposed) return;
-            const delay = RECOVERY_RETRY_DELAYS_MS[
-              Math.min(
-                recoveryAttempt,
-                RECOVERY_RETRY_DELAYS_MS.length - 1,
-              )
-            ]!;
-            recoveryAttempt += 1;
-            recoveryTimer = setTimeout(attempt, delay);
-          });
-      };
-
-      attempt();
     };
 
     connect(false);

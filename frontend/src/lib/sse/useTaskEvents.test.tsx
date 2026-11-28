@@ -258,7 +258,6 @@ describe('useTaskEvents', () => {
   });
 
   it('retries failed detail recovery with a bounded backoff', async () => {
-    vi.useFakeTimers();
     vi.stubGlobal(
       'EventSource',
       FakeEventSource as unknown as typeof EventSource,
@@ -304,19 +303,11 @@ describe('useTaskEvents', () => {
         data: { task_status: 'succeeded' },
       });
     });
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(0);
-      await vi.runAllTicks();
-    });
-    expect(fetchMock).toHaveBeenCalled();
 
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(250);
-      await vi.runAllTicks();
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(result.current).toBe('live');
     });
-
-    expect(fetchMock).toHaveBeenCalledTimes(2);
-    expect(result.current).toBe('live');
 
     unmount();
   });

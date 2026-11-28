@@ -251,12 +251,6 @@ export class TaskEventController {
     });
     const detail = await this.loadTaskDetail(this.taskId);
     if (generation !== this.recoveryGeneration) return;
-    const current = this.queryClient.getQueryData<TaskDetail>(
-      TASK_EVENT_QUERY_KEYS.detail(this.taskId),
-    );
-    if (current && isTimestampOlder(detail.updated_at, current.updated_at)) {
-      return;
-    }
     this.queryClient.setQueryData(
       TASK_EVENT_QUERY_KEYS.detail(this.taskId),
       detail,
