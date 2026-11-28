@@ -1,0 +1,121 @@
+import { useQuery } from '@tanstack/react-query';
+
+import type { ExecutionEvent, TaskDetail, TaskStatus } from '../../lib/api/types';
+import { TASK_EVENT_QUERY_KEYS } from '../../lib/sse/taskEvents';
+import { JobTimeline } from '../jobs/JobTimeline';
+import { InstructionDock } from './InstructionDock';
+import { buildConversationModel } from './messageModel';
+import './conversation.css';
+
+const DOCK_DISABLED_STATUSES = new Set<TaskStatus>([
+  'deleting',
+]);
+
+export interface ConversationPanelProps {
+  taskId: string;
+  detail: TaskDetail;
+}
+
+/**
+ * 中栏对话与最小执行时间线（T23）。
+ * 消息来自 REST 轮次 + T16 已缓存的 SSE 事件；完整 DAG 交互由 T65/T66 扩展。
+ */
+export function ConversationPanel({ taskId, detail }: ConversationPanelProps) {
+  const eventsQuery = useQuery<ExecutionEvent[]>({
+    queryKey: TASK_EVENT_QUERY_KEYS.timeline(taskId),
+    queryFn: () => Promise.resolve<ExecutionEvent[]>([]),
+    enabled: false,
+    initialData: [],
+    staleTime: Infinity,
+  });
+  const model = buildConversationModel(detail, eventsQuery.data ?? []);
+  const hasContent = model.groups.length > 0 || model.taskNotices.length > 0;
+
+  return (
+    <div className="conversation">
+      <div
+        className="conversation__scroller"
+        data-testid="conversation-scroller"
+        aria-label="对话与执行进度"
+      >
+        {!hasContent ? (
+          <div className="conversation__empty">
+            <strong>任务已创建</strong>
+            <span>指令和每一步执行进度会显示在这里。</span>
+          </div>
+        ) : null}
+
+        {model.groups.length === 0 && model.taskNotices.length > 0 ? (
+          <article className="conversation-message conversation-message--agent">
+            <span className="conversation-message__role" aria-hidden="true">
+              助手
+            </span>
+            <ul className="conversation-notices">
+              {model.taskNotices.map((notice) => (
+                <li
+                  key={notice.id}
+                  className={`conversation-notice conversation-notice--${notice.tone}`}
+                >
+                  {notice.text}
+                </li>
+              ))}
+            </ul>
+          </article>
+        ) : null}
+
+        {model.groups.map((group) => (
+          <section
+            key={group.turnId}
+            className="conversation-turn"
+            aria-label={`第 ${group.sequence} 轮`}
+          >
+            <header className="conversation-turn__header">
+              <span className="conversation-turn__index">
+                第 {group.sequence} 轮
+              </span>
+              <span className="conversation-turn__status">
+                {group.statusLabel}
+              </span>
+            </header>
+
+            <article className="conversation-message conversation-message--user">
+              <span className="conversation-message__role" aria-hidden="true">
+                我
+              </span>
+              <p className="conversation-message__text">{group.instruction}</p>
+            </article>
+
+            {group.notices.length > 0 ? (
+              <article className="conversation-message conversation-message--agent">
+                <span className="conversation-message__role" aria-hidden="true">
+                  助手
+                </span>
+                <ul className="conversation-notices">
+                  {group.notices.map((notice) => (
+                    <li
+                      key={notice.id}
+                      className={`conversation-notice conversation-notice--${notice.tone}`}
+                    >
+                      {notice.text}
+                    </li>
+                  ))}
+                </ul>
+              </article>
+            ) : (
+              <p className="conversation-turn__pending">等待执行进度…</p>
+            )}
+          </section>
+        ))}
+
+        <JobTimeline jobs={detail.jobs ?? []} />
+      </div>
+
+      <footer className="conversation__dock">
+        <InstructionDock
+          taskId={taskId}
+          disabled={DOCK_DISABLED_STATUSES.has(detail.status)}
+        />
+      </footer>
+    </div>
+  );
+}
