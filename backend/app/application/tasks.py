@@ -5,8 +5,10 @@ import hashlib
 import json
 import os
 import shutil
+from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import cast
 from uuid import UUID, uuid4
 
 from sqlalchemy import and_, func, or_, select
@@ -15,10 +17,14 @@ from sqlalchemy.orm import Session
 from app.api.schemas.common import CursorPage
 from app.api.schemas.events import TaskQueuedEventData
 from app.api.schemas.tasks import (
+    ArtifactKind,
+    ArtifactState,
+    ArtifactSummary,
     CreateTaskRequest,
     CreateTurnRequest,
     EventPreview,
     MessageRole,
+    ResultGroupSummary,
     TaskDetail,
     TaskStatus,
     TaskSummary,
@@ -27,7 +33,7 @@ from app.api.schemas.tasks import (
 )
 from app.api.schemas.uploads import SupportedFormat, UploadedFileSummary, UploadStatus
 from app.application.events import append_event
-from app.infrastructure.db.models.artifact import Artifact
+from app.infrastructure.db.models.artifact import Artifact, ResultGroup
 from app.infrastructure.db.models.event import ExecutionEvent
 from app.infrastructure.db.models.idempotency import IdempotencyKey
 from app.infrastructure.db.models.task import Message, Task, TaskTurn
@@ -313,6 +319,29 @@ class TaskService:
             .order_by(ExecutionEvent.id.desc())
             .limit(20)
         ).all()
+        artifacts = self._session.scalars(
+            select(Artifact)
+            .where(Artifact.task_id == str(task_id))
+            .order_by(Artifact.created_at.asc(), Artifact.id.asc())
+        ).all()
+        result_groups = self._session.scalars(
+            select(ResultGroup)
+            .where(ResultGroup.task_id == str(task_id))
+            .order_by(ResultGroup.created_at.asc(), ResultGroup.id.asc())
+        ).all()
+        artifact_summaries = [
+            ArtifactSummary(
+                artifact_id=UUID(artifact.id),
+                job_id=UUID(artifact.job_id) if artifact.job_id is not None else None,
+                kind=ArtifactKind(artifact.kind),
+                format=SupportedFormat(artifact.format),
+                sha256=artifact.sha256,
+                size_bytes=artifact.size_bytes,
+                state=ArtifactState(artifact.state),
+                published_at=as_utc(artifact.published_at),
+            )
+            for artifact in artifacts
+        ]
         return TaskDetail(
             task_id=UUID(task.id),
             title=task.title,
@@ -345,6 +374,21 @@ class TaskService:
                 )
                 for uploaded in uploaded_files
             ],
+            artifacts=artifact_summaries,
+            result_groups=[
+                ResultGroupSummary(
+                    result_group_id=UUID(group.id),
+                    job_id=UUID(group.job_id),
+                    target_format=SupportedFormat(group.target_format),
+                    label=group.label,
+                    artifact_ids=[
+                        UUID(artifact_id)
+                        for artifact_id in self._group_artifact_ids(group, artifacts)
+                    ],
+                    state=ArtifactState(group.state),
+                )
+                for group in result_groups
+            ],
             recent_events=[
                 EventPreview(
                     event_id=event.id,
@@ -360,6 +404,36 @@ class TaskService:
             started_at=as_utc(task.started_at),
             finished_at=as_utc(task.finished_at),
         )
+
+    @staticmethod
+    def _group_artifact_ids(
+        group: ResultGroup,
+        artifacts: Sequence[Artifact],
+    ) -> list[str]:
+        group_artifacts = {
+            artifact.id: artifact
+            for artifact in artifacts
+            if artifact.result_group_id == group.id
+        }
+        ordered: list[str] = []
+        manifest = cast(dict[str, object], group.manifest_json)
+        files = manifest.get("files", [])
+        if not isinstance(files, list):
+            files = []
+        files = cast(list[object], files)
+        for raw_item in files:
+            if not isinstance(raw_item, dict):
+                continue
+            item = cast(dict[object, object], raw_item)
+            artifact_id = str(item.get("artifact_id", ""))
+            if artifact_id in group_artifacts and artifact_id not in ordered:
+                ordered.append(artifact_id)
+        ordered.extend(
+            artifact_id
+            for artifact_id in group_artifacts
+            if artifact_id not in ordered
+        )
+        return ordered
 
     def _move_upload_to_task(
         self,
