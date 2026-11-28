@@ -142,6 +142,7 @@ describe('TaskEventController', () => {
 
     await controller.consume(startedEvent);
     await controller.consume(jobEvent);
+    invalidateSpy.mockClear();
     await expect(controller.consume(finishedEvent)).resolves.toBe('finished');
 
     expect(loadTaskDetail).toHaveBeenCalledWith(taskId);
@@ -155,9 +156,24 @@ describe('TaskEventController', () => {
         queryKey: TASK_EVENT_QUERY_KEYS.taskData(taskId),
       }),
     );
+    expect(invalidateSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        queryKey: TASK_EVENT_QUERY_KEYS.list,
+      }),
+    );
+    expect(invalidateSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        queryKey: TASK_EVENT_QUERY_KEYS.artifacts(taskId),
+      }),
+    );
+    expect(invalidateSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        queryKey: TASK_EVENT_QUERY_KEYS.previews(taskId),
+      }),
+    );
   });
 
-  it('refreshes the task detail after a sequence gap', async () => {
+  it('does not refresh for holes caused by other tasks using global ids', async () => {
     const queryClient = new QueryClient();
     const loadTaskDetail = vi.fn().mockResolvedValue(taskDetail('running'));
     queryClient.setQueryData(
@@ -171,9 +187,9 @@ describe('TaskEventController', () => {
     await controller.consume(startedEvent);
     await expect(
       controller.consume({ ...jobEvent, seq: 4 }),
-    ).resolves.toBe('gap');
+    ).resolves.toBe('accepted');
 
-    expect(loadTaskDetail).toHaveBeenCalledWith(taskId);
+    expect(loadTaskDetail).not.toHaveBeenCalled();
   });
 
   it('refreshes the task detail after an event arrives out of order', async () => {
@@ -195,5 +211,82 @@ describe('TaskEventController', () => {
     ).resolves.toBe('out-of-order');
 
     expect(loadTaskDetail).toHaveBeenCalledWith(taskId);
+  });
+
+  it('completes terminal invalidation even when detail recovery fails', async () => {
+    const queryClient = new QueryClient();
+    const loadTaskDetail = vi.fn().mockRejectedValue(new Error('offline'));
+    queryClient.setQueryData(
+      TASK_EVENT_QUERY_KEYS.detail(taskId),
+      taskDetail('running'),
+    );
+    const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
+    const controller = new TaskEventController(queryClient, taskId, {
+      loadTaskDetail,
+    });
+
+    await controller.consume(startedEvent);
+    invalidateSpy.mockClear();
+    await expect(
+      controller.consume({ ...finishedEvent, seq: 9 }),
+    ).rejects.toThrow('offline');
+
+    expect(invalidateSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        queryKey: TASK_EVENT_QUERY_KEYS.taskData(taskId),
+      }),
+    );
+    expect(invalidateSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        queryKey: TASK_EVENT_QUERY_KEYS.list,
+      }),
+    );
+    expect(invalidateSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        queryKey: TASK_EVENT_QUERY_KEYS.artifacts(taskId),
+      }),
+    );
+    expect(invalidateSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        queryKey: TASK_EVENT_QUERY_KEYS.previews(taskId),
+      }),
+    );
+  });
+
+  it('does not let historical replay regress newer cached state', async () => {
+    const queryClient = new QueryClient();
+    const fresh = taskDetail('succeeded');
+    queryClient.setQueryData(TASK_EVENT_QUERY_KEYS.detail(taskId), {
+      ...fresh,
+      updated_at: '2026-11-28T08:05:00Z',
+    });
+    queryClient.setQueryData(TASK_EVENT_QUERY_KEYS.list, {
+      pages: [
+        {
+          items: [
+            {
+              ...taskSummary('succeeded'),
+              updated_at: '2026-11-28T08:05:00Z',
+            },
+          ],
+          next_cursor: null,
+          has_more: false,
+        },
+      ],
+      pageParams: [undefined],
+    });
+    const controller = new TaskEventController(queryClient, taskId);
+
+    await controller.consume(startedEvent);
+
+    expect(
+      queryClient.getQueryData<TaskDetail>(
+        TASK_EVENT_QUERY_KEYS.detail(taskId),
+      )?.status,
+    ).toBe('succeeded');
+    const list = queryClient.getQueryData<{
+      pages: { items: TaskSummary[] }[];
+    }>(TASK_EVENT_QUERY_KEYS.list);
+    expect(list?.pages[0]?.items[0]?.status).toBe('succeeded');
   });
 });

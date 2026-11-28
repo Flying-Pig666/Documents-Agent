@@ -49,9 +49,13 @@ function taskDetail(): TaskDetail {
 
 class FakeEventSource {
   static instances: FakeEventSource[] = [];
+  static readonly CONNECTING = 0;
+  static readonly OPEN = 1;
+  static readonly CLOSED = 2;
 
   onopen: ((event: Event) => void) | null = null;
   onerror: ((event: Event) => void) | null = null;
+  readyState = FakeEventSource.CONNECTING;
 
   readonly close = vi.fn();
   private readonly handlers = new Map<string, EventListener>();
@@ -158,5 +162,86 @@ describe('useTaskEvents', () => {
 
     expect(result.current).toBe('idle');
     expect(FakeEventSource.instances).toHaveLength(0);
+  });
+
+  it('reconnects with the same cursor and keeps replay deduplication', async () => {
+    vi.stubGlobal(
+      'EventSource',
+      FakeEventSource as unknown as typeof EventSource,
+    );
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(
+        new Response(JSON.stringify(taskDetail()), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      ),
+    );
+    const queryClient = new QueryClient();
+    queryClient.setQueryData(
+      TASK_EVENT_QUERY_KEYS.detail(taskId),
+      taskDetail(),
+    );
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={queryClient}>
+        {children}
+      </QueryClientProvider>
+    );
+
+    const { unmount } = renderHook(
+      () => useTaskEvents(taskId),
+      { wrapper },
+    );
+
+    await waitFor(() => {
+      expect(FakeEventSource.instances).toHaveLength(1);
+    });
+    const first = FakeEventSource.instances[0]!;
+    act(() => {
+      first.onopen?.(new Event('open'));
+      first.emit('task.started', startedEvent);
+    });
+    await waitFor(() => {
+      expect(
+        queryClient.getQueryData<ExecutionEvent[]>(
+          TASK_EVENT_QUERY_KEYS.timeline(taskId),
+        ),
+      ).toHaveLength(1);
+    });
+
+    act(() => {
+      first.readyState = FakeEventSource.CLOSED;
+      first.onerror?.(new Event('error'));
+    });
+
+    await waitFor(() => {
+      expect(FakeEventSource.instances).toHaveLength(2);
+    });
+    const second = FakeEventSource.instances[1]!;
+    expect(second.url).toContain('after_event_id=1');
+
+    act(() => {
+      second.readyState = FakeEventSource.CLOSED;
+      second.onerror?.(new Event('error'));
+    });
+    await waitFor(() => {
+      expect(FakeEventSource.instances).toHaveLength(3);
+    });
+    const third = FakeEventSource.instances[2]!;
+    expect(third.url).toContain('after_event_id=0');
+
+    act(() => {
+      third.emit('task.started', startedEvent);
+    });
+    await waitFor(() => {
+      expect(
+        queryClient.getQueryData<ExecutionEvent[]>(
+          TASK_EVENT_QUERY_KEYS.timeline(taskId),
+        ),
+      ).toHaveLength(1);
+    });
+
+    unmount();
   });
 });

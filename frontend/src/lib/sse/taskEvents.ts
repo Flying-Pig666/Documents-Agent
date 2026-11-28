@@ -14,12 +14,13 @@ export const TASK_EVENT_QUERY_KEYS = {
   taskData: (taskId: string) => ['task', taskId] as const,
   list: ['tasks'] as const,
   timeline: (taskId: string) => ['task-events', taskId] as const,
+  artifacts: (taskId: string) => ['artifacts', taskId] as const,
+  previews: (taskId: string) => ['previews', taskId] as const,
 };
 
 export type TaskEventConsumption =
   | 'accepted'
   | 'duplicate'
-  | 'gap'
   | 'out-of-order'
   | 'heartbeat'
   | 'finished'
@@ -101,31 +102,33 @@ function mergeTimelineEvent(
   return [...events, event].sort((left, right) => left.seq - right.seq);
 }
 
+function isOlderThan(event: ExecutionEvent, timestamp: string): boolean {
+  const eventTime = Date.parse(event.timestamp);
+  const cachedTime = Date.parse(timestamp);
+  return Number.isFinite(eventTime)
+    && Number.isFinite(cachedTime)
+    && eventTime < cachedTime;
+}
+
 export class TaskEventController {
   private readonly cursor = new EventCursor();
   private readonly loadTaskDetail: (taskId: string) => Promise<TaskDetail>;
+  private recoveryGeneration = 0;
 
   constructor(
     private readonly queryClient: QueryClient,
     private readonly taskId: string,
     options: TaskEventControllerOptions = {},
   ) {
-    this.loadTaskDetail =
-      options.loadTaskDetail ??
-      ((id) =>
-        queryClient.fetchQuery({
-          queryKey: TASK_EVENT_QUERY_KEYS.detail(id),
-          queryFn: () => getTaskDetail(id),
-          staleTime: 0,
-        }));
+    this.loadTaskDetail = options.loadTaskDetail ?? getTaskDetail;
   }
 
   get cursorValue(): number {
     return this.cursor.value;
   }
 
-  async reset(): Promise<void> {
-    this.cursor.reset();
+  async rewindAndRecover(): Promise<void> {
+    this.cursor.rewind();
     await this.restoreTaskDetail();
   }
 
@@ -136,6 +139,10 @@ export class TaskEventController {
     if (disposition === 'heartbeat') return 'heartbeat';
     if (disposition === 'duplicate') return 'duplicate';
     if (disposition === 'out-of-order') {
+      if (event.type === 'task.finished') {
+        await this.recoverFinishedTask();
+        return 'finished';
+      }
       await this.restoreTaskDetail();
       return disposition;
     }
@@ -143,20 +150,8 @@ export class TaskEventController {
     this.updateTimeline(event);
     this.updateTaskCaches(event);
 
-    if (disposition === 'gap') {
-      await this.restoreTaskDetail();
-      return disposition;
-    }
-
     if (event.type === 'task.finished') {
-      await this.restoreTaskDetail();
-      await this.queryClient.invalidateQueries({
-        queryKey: TASK_EVENT_QUERY_KEYS.taskData(this.taskId),
-        refetchType: 'none',
-      });
-      await this.queryClient.invalidateQueries({
-        queryKey: TASK_EVENT_QUERY_KEYS.list,
-      });
+      await this.recoverFinishedTask();
       return 'finished';
     }
 
@@ -177,7 +172,12 @@ export class TaskEventController {
   private updateTaskCaches(event: ExecutionEvent): void {
     this.queryClient.setQueryData<TaskDetail>(
       TASK_EVENT_QUERY_KEYS.detail(this.taskId),
-      (detail) => detail && patchTaskDetail(detail, event),
+      (detail) =>
+        detail && (
+          isOlderThan(event, detail.updated_at)
+            ? detail
+            : patchTaskDetail(detail, event)
+        ),
     );
 
     const nextStatus = taskStatusForEvent(event);
@@ -192,6 +192,7 @@ export class TaskEventController {
             ...page,
             items: page.items.map((task) =>
               task.task_id === this.taskId
+                && !isOlderThan(event, task.updated_at)
                 ? {
                     ...task,
                     status: nextStatus,
@@ -204,8 +205,43 @@ export class TaskEventController {
     );
   }
 
+  private async recoverFinishedTask(): Promise<void> {
+    let recoveryError: unknown;
+    try {
+      await this.restoreTaskDetail();
+    } catch (error) {
+      recoveryError = error;
+    }
+
+    await Promise.all([
+      this.queryClient.invalidateQueries({
+        queryKey: TASK_EVENT_QUERY_KEYS.taskData(this.taskId),
+        refetchType: 'none',
+      }),
+      this.queryClient.invalidateQueries({
+        queryKey: TASK_EVENT_QUERY_KEYS.list,
+      }),
+      this.queryClient.invalidateQueries({
+        queryKey: TASK_EVENT_QUERY_KEYS.artifacts(this.taskId),
+        refetchType: 'none',
+      }),
+      this.queryClient.invalidateQueries({
+        queryKey: TASK_EVENT_QUERY_KEYS.previews(this.taskId),
+        refetchType: 'none',
+      }),
+    ]);
+
+    if (recoveryError !== undefined) throw recoveryError;
+  }
+
   private async restoreTaskDetail(): Promise<void> {
+    const generation = ++this.recoveryGeneration;
+    await this.queryClient.cancelQueries({
+      queryKey: TASK_EVENT_QUERY_KEYS.detail(this.taskId),
+      exact: true,
+    });
     const detail = await this.loadTaskDetail(this.taskId);
+    if (generation !== this.recoveryGeneration) return;
     this.queryClient.setQueryData(
       TASK_EVENT_QUERY_KEYS.detail(this.taskId),
       detail,

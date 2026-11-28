@@ -9,7 +9,6 @@ import type { ExecutionEvent, TaskStatus } from './types';
 export type EventDisposition =
   | 'accepted'
   | 'duplicate'
-  | 'gap'
   | 'out-of-order'
   | 'heartbeat';
 
@@ -32,6 +31,11 @@ export class EventCursor {
     if (initialSeq > 0) this.seen.add(initialSeq);
   }
 
+  rewind(initialSeq = 0): void {
+    this.last = initialSeq;
+    if (initialSeq > 0) this.seen.add(initialSeq);
+  }
+
   inspect(event: ExecutionEvent): EventDisposition {
     if (event.type === 'heartbeat') return 'heartbeat';
     if (this.seen.has(event.seq)) return 'duplicate';
@@ -39,14 +43,13 @@ export class EventCursor {
     this.seen.add(event.seq);
     if (event.seq <= this.last) return 'out-of-order';
 
-    const hasGap = this.last > 0 && event.seq > this.last + 1;
     this.last = event.seq;
-    return hasGap ? 'gap' : 'accepted';
+    return 'accepted';
   }
 
   accept(event: ExecutionEvent): boolean {
     const disposition = this.inspect(event);
-    return disposition === 'accepted' || disposition === 'gap';
+    return disposition === 'accepted';
   }
 }
 

@@ -4,6 +4,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import {
   subscribeEvents,
   type EventSubscription,
+  type EventStreamError,
 } from '../api/client';
 import { TaskEventController } from './taskEvents';
 
@@ -34,7 +35,8 @@ export function useTaskEvents(
     const controller = new TaskEventController(queryClient, taskId);
     let subscription: EventSubscription | undefined;
     let disposed = false;
-    let failedAttempts = 0;
+    let closedFailures = 0;
+    let recovering = false;
 
     const connect = (reconnecting: boolean): void => {
       if (disposed) return;
@@ -43,24 +45,40 @@ export function useTaskEvents(
         taskId,
         controller.cursorValue,
         (event) => {
-          failedAttempts = 0;
+          closedFailures = 0;
           setConnection('live');
-          void controller.consume(event);
+          void controller.consume(event).catch(() => {
+            if (!disposed) setConnection('reconnecting');
+          });
         },
-        () => {
-          failedAttempts += 1;
+        (_message: string, error: EventStreamError) => {
           setConnection('reconnecting');
-          if (failedAttempts < 2) return;
+          if (!error.closed || recovering || disposed) return;
 
           subscription?.close();
           subscription = undefined;
+          if (closedFailures === 0) {
+            closedFailures += 1;
+            connect(true);
+            return;
+          }
+
+          recovering = true;
           void controller
-            .reset()
-            .catch(() => undefined)
-            .finally(() => connect(true));
+            .rewindAndRecover()
+            .then(() => {
+              closedFailures = 0;
+              connect(true);
+            })
+            .catch(() => {
+              if (!disposed) setConnection('unavailable');
+            })
+            .finally(() => {
+              recovering = false;
+            });
         },
         () => {
-          failedAttempts = 0;
+          closedFailures = 0;
           setConnection('live');
         },
       );

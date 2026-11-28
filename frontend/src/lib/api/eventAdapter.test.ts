@@ -16,13 +16,13 @@ function queuedEvent(seq: number): ExecutionEvent {
 }
 
 describe('EventCursor', () => {
-  it('distinguishes duplicates from events that arrive out of order', () => {
+  it('accepts global event-id holes because ids are not task-local', () => {
     const cursor = new EventCursor();
 
     expect(cursor.inspect(queuedEvent(1))).toBe('accepted');
-    expect(cursor.inspect(queuedEvent(3))).toBe('gap');
-    expect(cursor.inspect(queuedEvent(2))).toBe('out-of-order');
-    expect(cursor.inspect(queuedEvent(3))).toBe('duplicate');
+    expect(cursor.inspect(queuedEvent(4))).toBe('accepted');
+    expect(cursor.inspect(queuedEvent(3))).toBe('out-of-order');
+    expect(cursor.inspect(queuedEvent(4))).toBe('duplicate');
   });
 
   it('does not treat repeated heartbeat sequence numbers as gaps', () => {

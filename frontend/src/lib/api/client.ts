@@ -86,12 +86,17 @@ export interface EventSubscription {
   close: () => void;
 }
 
+export interface EventStreamError {
+  readyState: number;
+  closed: boolean;
+}
+
 /** SSE 订阅：按真实事件名注册，支持 after_event_id / Last-Event-ID 续传 */
 export function subscribeEvents(
   taskId: string,
   afterEventId: number,
   onEvent: (event: ExecutionEvent) => void,
-  onError: (message: string) => void,
+  onError: (message: string, error: EventStreamError) => void,
   onOpen?: () => void,
 ): EventSubscription {
   const source = new EventSource(ROUTES.events(taskId, afterEventId), { withCredentials: true });
@@ -103,7 +108,11 @@ export function subscribeEvents(
   EXECUTION_EVENT_TYPES.forEach((name) => source.addEventListener(name, handler));
   source.onopen = () => onOpen?.();
   source.onerror = () => {
-    onError('SSE 连接中断，将自动尝试续传');
+    const readyState = source.readyState;
+    onError('SSE 连接中断，将自动尝试续传', {
+      readyState,
+      closed: readyState === 2,
+    });
   };
   return { close: () => source.close() };
 }
