@@ -104,6 +104,13 @@ class ArtifactState(StrEnum):
     DELETED = "deleted"
 
 
+class DeleteOperationStatus(StrEnum):
+    QUEUED = "queued"
+    RUNNING = "running"
+    COMPLETED = "completed"
+    FAILED = "failed"
+
+
 class OutputHint(ContractModel):
     format: SupportedFormat
     label: str = Field(min_length=1, max_length=200)
@@ -219,3 +226,10 @@ class TaskDetail(ContractModel):
 
 class ActivityPage(ContractModel):
     message: str
+
+
+class DeleteOperation(ContractModel):
+    operation_id: UUID
+    status: DeleteOperationStatus
+    target: Literal["task", "all_tasks"]
+    deleted_task_count: int = Field(ge=0)
