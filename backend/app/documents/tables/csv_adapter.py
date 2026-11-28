@@ -2,12 +2,37 @@ from __future__ import annotations
 
 import csv
 import io
+import re
 from dataclasses import dataclass
 
 from app.api.errors import ErrorCode
 from app.documents.text.decoder import DecodedText, decode_text
 
 _SUPPORTED_DELIMITERS = ",;\t|"
+_HEADER_HINTS = frozenset(
+    {
+        "id",
+        "name",
+        "value",
+        "amount",
+        "city",
+        "department",
+        "category",
+        "date",
+        "type",
+        "编号",
+        "姓名",
+        "金额",
+        "城市",
+        "部门",
+        "类别",
+        "日期",
+        "类型",
+        "备注",
+        "字段",
+        "值",
+    },
+)
 
 
 class CsvDialectUncertainError(ValueError):
@@ -165,6 +190,11 @@ def _has_header(
     ):
         return False
     if len(records) < 2:
+        return True
+    if all(
+        re.fullmatch(r"[a-z][a-z0-9_-]*|[\u4e00-\u9fff][\u4e00-\u9fff0-9_-]*", value)
+        for value in first_record
+    ) and any(value.lower() in _HEADER_HINTS for value in first_record):
         return True
 
     for later_record in records[1:]:
