@@ -1,0 +1,720 @@
+"""Single-Worker serial scheduling loop (``Design.md`` 8.2 and 5.9).
+
+One cycle:
+
+1. recover tasks whose lease expired while a previous Worker was running;
+2. atomically claim the oldest claimable task;
+3. plan the current turn (understand -> ambiguity gate -> compile -> persist DAG);
+4. dispatch ready jobs one at a time in deterministic topological order;
+5. aggregate the turn and task status and release the lease.
+
+The loop never keeps execution state in memory: every transition is written to
+the database before the next step runs.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import random
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from functools import partial
+from typing import TypeVar
+from uuid import UUID
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session, sessionmaker
+
+from app.agent.orchestrator import JobPlanEntry, TurnOrchestrator, TurnPlanResult
+from app.api.schemas.events import (
+    ClarificationRequiredEventData,
+    JobBlockedEventData,
+    JobStatusEventData,
+    JobWaitingEventData,
+    PlanCreatedEventData,
+    TaskFinishedEventData,
+    TaskStartedEventData,
+    TurnFinishedEventData,
+)
+from app.api.schemas.tasks import DependencyState, JobStatus, TaskStatus, TurnStatus
+from app.application.events import append_event
+from app.infrastructure.clock import Clock
+from app.infrastructure.db.models.job import Job, JobInput
+from app.infrastructure.db.models.task import Task, TaskTurn
+from app.infrastructure.model_gateway import ModelGateway
+from app.scheduling.aggregation import (
+    aggregate_counts,
+    aggregate_task_status,
+    aggregate_turn_status,
+)
+from app.scheduling.capabilities import CapabilityDirectory
+from app.scheduling.errors import DomainError
+from app.scheduling.plan import PlanLimits
+from app.scheduling.readiness import (
+    ReadinessUpdate,
+    read_turn_jobs,
+    recompute_readiness,
+)
+from app.worker.executor import JobExecutionOutcome, JobExecutionRequest, JobExecutor
+from app.worker.lease import ClaimedTask, LeaseManager, RecoveredTask
+
+_log = logging.getLogger("doc_agent.worker")
+T = TypeVar("T")
+
+IDLE_SLEEP_SECONDS = 1.0
+IDLE_JITTER_SECONDS = 0.5
+
+TERMINAL_TURN_STATUSES = frozenset(
+    {
+        TurnStatus.SUCCEEDED,
+        TurnStatus.PARTIAL_SUCCESS,
+        TurnStatus.WARNING,
+        TurnStatus.FAILED,
+        TurnStatus.INTERRUPTED,
+    },
+)
+
+
+@dataclass(frozen=True, slots=True)
+class ReadyJob:
+    """Detached snapshot of a ready job, safe to use outside its session."""
+
+    job_row_id: str
+    turn_id: str
+    plan_job_id: str
+    job_type: str
+    goal: str
+    artifact_slot: str | None
+    target_format: str | None
+    execution_spec: dict[str, object]
+
+
+@dataclass(frozen=True, slots=True)
+class WorkerCycleResult:
+    recovered: tuple[RecoveredTask, ...] = ()
+    claimed: ClaimedTask | None = None
+    plan: TurnPlanResult | None = None
+    executed_job_ids: tuple[str, ...] = ()
+    turn_status: TurnStatus | None = None
+    task_status: TaskStatus | None = None
+    idle: bool = False
+    error: str | None = None
+
+
+class LeaseLostError(RuntimeError):
+    pass
+
+
+class WorkerRunner:
+    def __init__(
+        self,
+        *,
+        session_factory: sessionmaker[Session],
+        clock: Clock,
+        gateway: ModelGateway,
+        lease: LeaseManager,
+        capabilities: CapabilityDirectory | None = None,
+        limits: PlanLimits | None = None,
+        executor: JobExecutor | None = None,
+        idle_sleep_seconds: float = IDLE_SLEEP_SECONDS,
+        heartbeat_interval_seconds: float | None = None,
+    ) -> None:
+        self._session_factory = session_factory
+        self._clock = clock
+        self._gateway = gateway
+        self._lease = lease
+        self._capabilities = capabilities
+        self._limits = limits
+        self._executor = executor
+        self._idle_sleep_seconds = idle_sleep_seconds
+        self._heartbeat_interval_seconds = (
+            heartbeat_interval_seconds
+            if heartbeat_interval_seconds is not None
+            else max(0.1, min(15.0, lease.lease_seconds / 3))
+        )
+        if self._heartbeat_interval_seconds <= 0:
+            raise ValueError("heartbeat_interval_seconds 必须为正数")
+        self._stop = False
+
+    @property
+    def worker_id(self) -> str:
+        return self._lease.worker_id
+
+    @property
+    def lease(self) -> LeaseManager:
+        return self._lease
+
+    async def run_once(self) -> WorkerCycleResult:
+        recovered = self._lease.recover_expired_leases()
+        for task in recovered:
+            self._emit_recovery(task)
+
+        claimed = self._lease.claim_next()
+        if claimed is None:
+            await self._sleep_idle()
+            return WorkerCycleResult(recovered=recovered, idle=True)
+
+        try:
+            return await self._run_claimed(claimed, recovered)
+        except DomainError as exc:
+            return self._fail(
+                claimed,
+                recovered,
+                exc.code.value,
+                exc.message,
+                details=exc.details,
+            )
+        except Exception as exc:  # noqa: BLE001 - the worker must never die silently
+            _log.exception("worker cycle failed")
+            return self._fail(claimed, recovered, "TOOL_FAILED", str(exc))
+
+    async def run_forever(self, *, max_cycles: int | None = None) -> None:
+        cycles = 0
+        while not self._stop:
+            await self.run_once()
+            cycles += 1
+            if max_cycles is not None and cycles >= max_cycles:
+                return
+
+    def stop(self) -> None:
+        self._stop = True
+
+    # ------------------------------------------------------------- internals
+
+    async def _run_claimed(
+        self,
+        claimed: ClaimedTask,
+        recovered: tuple[RecoveredTask, ...],
+    ) -> WorkerCycleResult:
+        if claimed.turn_id is None:
+            return self._fail(claimed, recovered, "TASK_NOT_READY", "任务缺少当前轮次")
+
+        self._emit_started(claimed)
+        try:
+            plan = await self._await_with_heartbeat(
+                claimed.task_id,
+                lambda: self._plan(claimed),
+            )
+        except LeaseLostError:
+            return WorkerCycleResult(
+                recovered=recovered,
+                claimed=claimed,
+                error="LEASE_LOST: 规划期间任务租约已失效",
+            )
+        if plan.clarification is not None:
+            self._lease.release(claimed.task_id)
+            return WorkerCycleResult(
+                recovered=recovered,
+                claimed=claimed,
+                plan=plan,
+                turn_status=TurnStatus.AWAITING_CLARIFICATION,
+                task_status=TaskStatus.AWAITING_CLARIFICATION,
+            )
+
+        executed, lease_lost = await self._dispatch(claimed)
+        if lease_lost:
+            return WorkerCycleResult(
+                recovered=recovered,
+                claimed=claimed,
+                plan=plan,
+                executed_job_ids=executed,
+                error="LEASE_LOST: 任务租约已失效，停止调度",
+            )
+        turn_status, task_status = self._finish(claimed)
+        self._lease.release(claimed.task_id)
+        return WorkerCycleResult(
+            recovered=recovered,
+            claimed=claimed,
+            plan=plan,
+            executed_job_ids=executed,
+            turn_status=turn_status,
+            task_status=task_status,
+        )
+
+    def _emit_started(self, claimed: ClaimedTask) -> None:
+        """Emit ``task.started`` once per turn, not once per polling cycle."""
+
+        now = self._clock.now()
+        with self._session_factory() as session:
+            turn = (
+                session.get(TaskTurn, claimed.turn_id)
+                if claimed.turn_id is not None
+                else None
+            )
+            if turn is not None and turn.started_at is not None:
+                return
+            append_event(
+                session,
+                task_id=claimed.task_id,
+                turn_id=claimed.turn_id,
+                job_id=None,
+                event_type="task.started",
+                severity="info",
+                message="Worker 开始执行任务",
+                data=TaskStartedEventData(worker_id=self.worker_id),
+                created_at=now,
+            )
+            session.commit()
+
+    async def _plan(self, claimed: ClaimedTask) -> TurnPlanResult:
+        assert claimed.turn_id is not None
+        with self._session_factory() as session:
+            orchestrator = TurnOrchestrator(
+                session=session,
+                gateway=self._gateway,
+                clock=self._clock,
+                capabilities=self._capabilities,
+                limits=self._limits,
+            )
+            plan = await orchestrator.plan_turn(
+                task_id=claimed.task_id,
+                turn_id=claimed.turn_id,
+            )
+            if not plan.already_planned:
+                self._emit_plan(session, task_id=claimed.task_id, plan=plan)
+            session.commit()
+            return plan
+
+    async def _dispatch(self, claimed: ClaimedTask) -> tuple[tuple[str, ...], bool]:
+        if self._executor is None or claimed.turn_id is None:
+            return (), False
+        executed: list[str] = []
+        while True:
+            ready = self._claim_ready_job(claimed.task_id, claimed.turn_id)
+            if ready is None:
+                return tuple(executed), False
+            try:
+                outcome = await self._await_with_heartbeat(
+                    claimed.task_id,
+                    partial(self._execute, claimed, ready),
+                )
+            except LeaseLostError:
+                _log.warning("lease lost while running job %s", ready.job_row_id)
+                return tuple(executed), True
+            self._record_outcome(claimed, ready, outcome)
+            executed.append(ready.job_row_id)
+
+    def _claim_ready_job(
+        self,
+        task_id: str,
+        turn_id: str,
+    ) -> ReadyJob | None:
+        with self._session_factory() as session:
+            updates = recompute_readiness(session, turn_id=turn_id)
+            self._emit_readiness_updates(
+                session,
+                task_id=task_id,
+                turn_id=turn_id,
+                updates=updates,
+            )
+            session.commit()
+            for job in read_turn_jobs(session, turn_id):
+                if (
+                    job.dependency_state == DependencyState.READY.value
+                    and job.status == JobStatus.PLANNED.value
+                ):
+                    return ReadyJob(
+                        job_row_id=job.id,
+                        turn_id=job.turn_id,
+                        plan_job_id=str(
+                            job.execution_spec_json.get("plan_job_id", job.id),
+                        ),
+                        job_type=job.job_type,
+                        goal=job.goal,
+                        artifact_slot=job.artifact_slot,
+                        target_format=job.target_format,
+                        execution_spec=dict(job.execution_spec_json),
+                    )
+        return None
+
+    async def _execute(
+        self,
+        claimed: ClaimedTask,
+        ready: ReadyJob,
+    ) -> JobExecutionOutcome:
+        executor = self._executor
+        if executor is None:
+            return JobExecutionOutcome.failed("TOOL_FAILED", "未注册执行器")
+        request = JobExecutionRequest(
+            task_id=claimed.task_id,
+            turn_id=ready.turn_id,
+            job_id=ready.job_row_id,
+            plan_job_id=ready.plan_job_id,
+            job_type=ready.job_type,
+            goal=ready.goal,
+            artifact_slot=ready.artifact_slot,
+            target_format=ready.target_format,
+            execution_spec=ready.execution_spec,
+            frozen_inputs=self._frozen_inputs(ready.job_row_id),
+        )
+        try:
+            return await executor.execute(request)
+        except Exception as exc:  # noqa: BLE001 - one tool failure must not stop the loop
+            _log.warning("job execution raised", exc_info=exc)
+            return JobExecutionOutcome.failed("TOOL_FAILED", str(exc))
+
+    def _frozen_inputs(self, job_id: str) -> tuple[tuple[str, str, str, str], ...]:
+        with self._session_factory() as session:
+            rows = session.scalars(
+                select(JobInput)
+                .where(JobInput.job_id == job_id)
+                .order_by(JobInput.ordinal.asc()),
+            ).all()
+        return tuple(
+            (row.input_kind, row.input_id, row.role, row.frozen_sha256) for row in rows
+        )
+
+    def _record_outcome(
+        self,
+        claimed: ClaimedTask,
+        ready: ReadyJob,
+        outcome: JobExecutionOutcome,
+    ) -> None:
+        now = self._clock.now()
+        severity = {
+            "succeeded": "success",
+            "warning": "warning",
+            "failed": "error",
+        }[outcome.status]
+        with self._session_factory() as session:
+            row = session.get(Job, ready.job_row_id)
+            if row is None:
+                return
+            row.status = outcome.job_status.value
+            row.finished_at = now
+            row.attempt_count += 1
+            if outcome.warning_codes:
+                row.warning_codes_json = sorted(
+                    {*row.warning_codes_json, *outcome.warning_codes},
+                )
+            if outcome.status == "failed":
+                row.error_json = {
+                    "code": outcome.error_code or "TOOL_FAILED",
+                    "message": outcome.error_message or outcome.summary,
+                }
+            append_event(
+                session,
+                task_id=claimed.task_id,
+                turn_id=row.turn_id,
+                job_id=row.id,
+                event_type="job.status",
+                severity=severity,
+                message=outcome.summary,
+                data=JobStatusEventData(
+                    status=outcome.job_status,
+                    dependency_state=DependencyState.READY,
+                ),
+                created_at=now,
+            )
+            session.commit()
+
+    def _finish(self, claimed: ClaimedTask) -> tuple[TurnStatus, TaskStatus]:
+        now = self._clock.now()
+        assert claimed.turn_id is not None
+        with self._session_factory() as session:
+            task = session.get(Task, claimed.task_id)
+            turn = session.get(TaskTurn, claimed.turn_id)
+            if task is None:
+                return TurnStatus.FAILED, TaskStatus.FAILED
+            updates = recompute_readiness(session, turn_id=claimed.turn_id)
+            self._emit_readiness_updates(
+                session,
+                task_id=claimed.task_id,
+                turn_id=claimed.turn_id,
+                updates=updates,
+            )
+            statuses = [job.status for job in read_turn_jobs(session, claimed.turn_id)]
+            turn_status = aggregate_turn_status(
+                statuses,
+                awaiting_executor=self._executor is None,
+            )
+            task_status = aggregate_task_status(turn_status)
+            if turn is not None:
+                turn.status = turn_status.value
+                if turn_status not in TERMINAL_TURN_STATUSES:
+                    turn.finished_at = None
+                else:
+                    turn.finished_at = now
+            task.status = task_status.value
+            task.aggregate_json = aggregate_counts(statuses)
+            task.updated_at = now
+            if turn_status not in TERMINAL_TURN_STATUSES:
+                # Nothing finished yet: the turn stays schedulable and no
+                # closing events are emitted, so a waiting turn cannot spam
+                # turn.finished/task.finished on every worker poll.
+                session.commit()
+                return turn_status, task_status
+            task.finished_at = now
+            append_event(
+                session,
+                task_id=task.id,
+                turn_id=claimed.turn_id,
+                job_id=None,
+                event_type="turn.finished",
+                severity="info",
+                message="当前轮次结束",
+                data=TurnFinishedEventData(turn_status=turn_status),
+                created_at=now,
+            )
+            append_event(
+                session,
+                task_id=task.id,
+                turn_id=claimed.turn_id,
+                job_id=None,
+                event_type="task.finished",
+                severity="info",
+                message="任务状态已聚合",
+                data=TaskFinishedEventData(task_status=task_status),
+                created_at=now,
+            )
+            session.commit()
+            return turn_status, task_status
+
+    def _emit_plan(
+        self,
+        session: Session,
+        *,
+        task_id: str,
+        plan: TurnPlanResult,
+    ) -> None:
+        now = self._clock.now()
+        if plan.clarification is not None:
+            append_event(
+                session,
+                task_id=task_id,
+                turn_id=plan.turn_id,
+                job_id=None,
+                event_type="clarification.required",
+                severity="info",
+                message="任务等待用户补充信息",
+                data=ClarificationRequiredEventData(
+                    clarification_id=UUID(plan.clarification.clarification_id),
+                    question=plan.clarification.question,
+                ),
+                created_at=now,
+            )
+            return
+        if not plan.jobs:
+            return
+        append_event(
+            session,
+            task_id=task_id,
+            turn_id=plan.turn_id,
+            job_id=None,
+            event_type="plan.created",
+            severity="info",
+            message=f"已生成 {len(plan.jobs)} 个 Job 的执行计划",
+            data=PlanCreatedEventData(job_count=len(plan.jobs)),
+            created_at=now,
+        )
+        for entry in plan.jobs:
+            self._emit_job_entry(
+                session,
+                task_id=task_id,
+                turn_id=plan.turn_id,
+                entry=entry,
+            )
+
+    def _emit_job_entry(
+        self,
+        session: Session,
+        *,
+        task_id: str,
+        turn_id: str,
+        entry: JobPlanEntry,
+    ) -> None:
+        now = self._clock.now()
+        if entry.dependency_state is DependencyState.BLOCKED:
+            append_event(
+                session,
+                task_id=task_id,
+                turn_id=turn_id,
+                job_id=entry.job_row_id,
+                event_type="job.blocked",
+                severity="error",
+                message="Job 因前驱失败被阻塞",
+                data=JobBlockedEventData(blocked_reason="必要前驱失败或产物不可用"),
+                created_at=now,
+            )
+            return
+        if entry.dependency_state is DependencyState.WAITING:
+            append_event(
+                session,
+                task_id=task_id,
+                turn_id=turn_id,
+                job_id=entry.job_row_id,
+                event_type="job.waiting",
+                severity="info",
+                message="Job 等待前驱完成",
+                data=JobWaitingEventData(
+                    depends_on=[UUID(dependency) for dependency in entry.depends_on],
+                ),
+                created_at=now,
+            )
+            return
+        append_event(
+            session,
+            task_id=task_id,
+            turn_id=turn_id,
+            job_id=entry.job_row_id,
+            event_type="job.status",
+            severity="info",
+            message="Job 已就绪",
+            data=JobStatusEventData(
+                status=entry.status,
+                dependency_state=entry.dependency_state,
+            ),
+            created_at=now,
+        )
+
+    def _emit_recovery(self, task: RecoveredTask) -> None:
+        with self._session_factory() as session:
+            turn_ids: tuple[str | None, ...] = (
+                task.turn_ids if task.turn_ids else (None,)
+            )
+            for turn_id in turn_ids:
+                if turn_id is None:
+                    continue
+                append_event(
+                    session,
+                    task_id=task.task_id,
+                    turn_id=turn_id,
+                    job_id=None,
+                    event_type="turn.finished",
+                    severity="warning",
+                    message="轮次因 Worker 中断被标记为 interrupted",
+                    data=TurnFinishedEventData(
+                        turn_status=TurnStatus.INTERRUPTED,
+                    ),
+                    created_at=task.recovered_at,
+                )
+            append_event(
+                session,
+                task_id=task.task_id,
+                turn_id=task.turn_ids[-1] if task.turn_ids else None,
+                job_id=None,
+                event_type="task.finished",
+                severity="warning",
+                message="任务因 Worker 中断被标记为 interrupted",
+                data=TaskFinishedEventData(task_status=TaskStatus.INTERRUPTED),
+                created_at=task.recovered_at,
+            )
+            session.commit()
+
+    def _emit_readiness_updates(
+        self,
+        session: Session,
+        *,
+        task_id: str,
+        turn_id: str,
+        updates: tuple[ReadinessUpdate, ...],
+    ) -> None:
+        now = self._clock.now()
+        for update in updates:
+            if update.status is JobStatus.BLOCKED:
+                append_event(
+                    session,
+                    task_id=task_id,
+                    turn_id=turn_id,
+                    job_id=update.job_row_id,
+                    event_type="job.blocked",
+                    severity="error",
+                    message=update.blocked_reason or "Job 因前驱失败被阻塞",
+                    data=JobBlockedEventData(
+                        blocked_reason=(
+                            update.blocked_reason
+                            or "必要前驱失败或产物不可用"
+                        ),
+                    ),
+                    created_at=now,
+                )
+                continue
+            append_event(
+                session,
+                task_id=task_id,
+                turn_id=turn_id,
+                job_id=update.job_row_id,
+                event_type="job.status",
+                severity="info",
+                message="Job 依赖状态已更新",
+                data=JobStatusEventData(
+                    status=update.status,
+                    dependency_state=update.dependency_state,
+                ),
+                created_at=now,
+            )
+
+    def _fail(
+        self,
+        claimed: ClaimedTask,
+        recovered: tuple[RecoveredTask, ...],
+        code: str,
+        message: str,
+        *,
+        details: dict[str, object] | None = None,
+    ) -> WorkerCycleResult:
+        now = self._clock.now()
+        with self._session_factory() as session:
+            task = session.get(Task, claimed.task_id)
+            if task is not None:
+                task.status = TaskStatus.FAILED.value
+                task.updated_at = now
+                task.finished_at = now
+                if claimed.turn_id is not None:
+                    turn = session.get(TaskTurn, claimed.turn_id)
+                    if turn is not None:
+                        turn.status = TurnStatus.FAILED.value
+                        turn.finished_at = now
+                        turn.error_json = {
+                            "code": code,
+                            "message": message,
+                            "details": details or {},
+                        }
+                    append_event(
+                        session,
+                        task_id=task.id,
+                        turn_id=claimed.turn_id,
+                        job_id=None,
+                        event_type="task.finished",
+                        severity="error",
+                        message=message,
+                        data=TaskFinishedEventData(task_status=TaskStatus.FAILED),
+                        created_at=now,
+                    )
+                session.commit()
+        self._lease.release(claimed.task_id)
+        return WorkerCycleResult(
+            recovered=recovered,
+            claimed=claimed,
+            turn_status=TurnStatus.FAILED,
+            task_status=TaskStatus.FAILED,
+            error=f"{code}: {message}",
+        )
+
+    async def _sleep_idle(self) -> None:
+        jitter = random.uniform(0.0, IDLE_JITTER_SECONDS)
+        await self._clock.sleep(self._idle_sleep_seconds + jitter)
+
+    async def _await_with_heartbeat(
+        self,
+        task_id: str,
+        operation: Callable[[], Awaitable[T]],
+    ) -> T:
+        if self._lease.heartbeat(task_id) is None:
+            raise LeaseLostError
+        work = asyncio.ensure_future(operation())
+        try:
+            while True:
+                done, _ = await asyncio.wait(
+                    {work},
+                    timeout=self._heartbeat_interval_seconds,
+                )
+                if done:
+                    return work.result()
+                if self._lease.heartbeat(task_id) is None:
+                    raise LeaseLostError
+        finally:
+            if not work.done():
+                work.cancel()
+                await asyncio.gather(work, return_exceptions=True)
