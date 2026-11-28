@@ -23,7 +23,7 @@ from functools import partial
 from typing import TypeVar
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.agent.orchestrator import JobPlanEntry, TurnOrchestrator, TurnPlanResult
@@ -285,11 +285,17 @@ class WorkerRunner:
             ready = self._claim_ready_job(claimed.task_id, claimed.turn_id)
             if ready is None:
                 return tuple(executed), False
-            attempt_id = self._open_attempt(claimed, ready)
+            attempt_id, attempt_no = self._open_attempt(claimed, ready)
             try:
                 outcome = await self._await_with_heartbeat(
                     claimed.task_id,
-                    partial(self._execute, claimed, ready, attempt_id),
+                    partial(
+                        self._execute,
+                        claimed,
+                        ready,
+                        attempt_id,
+                        attempt_no,
+                    ),
                 )
             except LeaseLostError:
                 _log.warning("lease lost while running job %s", ready.job_row_id)
@@ -332,22 +338,35 @@ class WorkerRunner:
                     )
         return None
 
-    def _open_attempt(self, claimed: ClaimedTask, ready: ReadyJob) -> str:
+    def _open_attempt(
+        self,
+        claimed: ClaimedTask,
+        ready: ReadyJob,
+    ) -> tuple[str, int]:
         """Open a fresh ``job_attempts`` row for this execution (Design 5.9.5)."""
 
         now = self._clock.now()
         with self._session_factory() as session:
+            persisted_max = session.scalar(
+                select(func.max(JobAttempt.attempt_no)).where(
+                    JobAttempt.job_id == ready.job_row_id,
+                ),
+            )
+            attempt_no = (persisted_max or 0) + 1
             attempt = JobAttempt(
                 job_id=ready.job_row_id,
-                attempt_no=ready.attempt_count + 1,
+                attempt_no=attempt_no,
                 status="running",
                 started_at=now,
             )
             session.add(attempt)
+            job = session.get(Job, ready.job_row_id)
+            if job is not None:
+                job.attempt_count = attempt_no
             session.flush()
             attempt_id = attempt.id
             session.commit()
-            return attempt_id
+            return attempt_id, attempt_no
 
     def _close_attempt(
         self,
@@ -371,6 +390,7 @@ class WorkerRunner:
         claimed: ClaimedTask,
         ready: ReadyJob,
         attempt_id: str,
+        attempt_no: int,
     ) -> JobExecutionOutcome:
         executor = self._executor
         if executor is None:
@@ -386,7 +406,7 @@ class WorkerRunner:
             target_format=ready.target_format,
             execution_spec=ready.execution_spec,
             attempt_id=attempt_id,
-            attempt_no=ready.attempt_count + 1,
+            attempt_no=attempt_no,
             frozen_inputs=self._frozen_inputs(ready.job_row_id),
         )
         try:
@@ -425,9 +445,9 @@ class WorkerRunner:
                 return
             row.status = outcome.job_status.value
             row.finished_at = now
-            row.attempt_count = ready.attempt_count + 1
             attempt = session.get(JobAttempt, attempt_id)
             if attempt is not None:
+                row.attempt_count = attempt.attempt_no
                 attempt.status = outcome.status
                 attempt.finished_at = now
                 if outcome.status == "failed":

@@ -11,6 +11,7 @@ the Fake Model Gateway and costs nothing per run.
 from __future__ import annotations
 
 import hashlib
+import re
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -34,7 +35,12 @@ from app.documents.tables.csv_adapter import (
 from app.documents.text.decoder import TextDecodingError, decode_text
 from app.documents.text.document import parse_text_document
 from app.infrastructure.clock import Clock
-from app.infrastructure.db.models.job import ValidationResult
+from app.infrastructure.db.models.job import (
+    Job,
+    JobAttempt,
+    ToolInvocation,
+    ValidationResult,
+)
 from app.infrastructure.db.models.task import Message
 from app.infrastructure.db.models.upload import UploadedFile
 from app.infrastructure.paths import PathForbiddenError, resolve_relative_path
@@ -90,6 +96,45 @@ class ReadJobExecutor:
         if request.job_type != READ_JOB_TYPE:
             return JobExecutionOutcome.failed(
                 ErrorCode.TOOL_FAILED.value,
+                f"read executor cannot run {request.job_type} jobs",
+            )
+        started = time.perf_counter()
+        invocation_id = self._begin_tool(request)
+        try:
+            outcome = await self._execute_content(request)
+        except Exception as exc:  # noqa: BLE001 - close the audit chain on any failure
+            outcome = JobExecutionOutcome.failed(
+                ErrorCode.TOOL_FAILED.value,
+                str(exc),
+            )
+        duration_ms = int((time.perf_counter() - started) * 1000)
+        if outcome.status == "failed":
+            self._persist_failure(
+                request,
+                invocation_id,
+                outcome,
+                duration_ms,
+            )
+        else:
+            self._finish_tool_invocation(
+                invocation_id,
+                outcome.status,
+                duration_ms,
+                {
+                    "status": outcome.status,
+                    "warning_codes": list(outcome.warning_codes),
+                    "summary": outcome.summary,
+                },
+            )
+        return outcome
+
+    async def _execute_content(
+        self,
+        request: JobExecutionRequest,
+    ) -> JobExecutionOutcome:
+        if request.job_type != READ_JOB_TYPE:
+            return JobExecutionOutcome.failed(
+                ErrorCode.TOOL_FAILED.value,
                 f"读取执行器不处理 {request.job_type} 类型的 Job",
             )
         uploads = self._load_inputs(request)
@@ -100,12 +145,11 @@ class ReadJobExecutor:
             )
 
         started = time.perf_counter()
-        self._emit_tool_started(request)
         citations: list[SourceCitation] = []
         blocks: list[str] = []
         warnings: list[str] = []
         for upload, frozen_digest in uploads:
-            extracted = self._extract(upload, frozen_digest)
+            extracted = self._extract(upload, frozen_digest, request.goal)
             if isinstance(extracted, JobExecutionOutcome):
                 return extracted
             blocks.append(extracted.summary)
@@ -206,6 +250,7 @@ class ReadJobExecutor:
         self,
         upload: UploadedFile,
         frozen_digest: str,
+        goal: str,
     ) -> ReadExtraction | JobExecutionOutcome:
         if upload.format not in SUPPORTED_READ_FORMATS:
             return JobExecutionOutcome.failed(
@@ -222,8 +267,12 @@ class ReadJobExecutor:
             )
         try:
             if upload.format == "csv":
-                return _describe_csv(upload.original_name, parse_csv_document(data))
-            return _describe_text(upload.original_name, data)
+                return _describe_csv(
+                    upload.original_name,
+                    parse_csv_document(data),
+                    goal,
+                )
+            return _describe_text(upload.original_name, data, goal)
         except TextDecodingError as exc:
             return JobExecutionOutcome.failed(exc.code.value, str(exc))
         except CsvDialectUncertainError as exc:
@@ -231,8 +280,36 @@ class ReadJobExecutor:
 
     # ------------------------------------------------------------ side effects
 
-    def _emit_tool_started(self, request: JobExecutionRequest) -> None:
+    def _begin_tool(self, request: JobExecutionRequest) -> str:
+        now = self._clock.now()
         with self._session_factory() as session:
+            invocation = ToolInvocation(
+                task_id=request.task_id,
+                turn_id=request.turn_id,
+                job_id=request.job_id,
+                job_attempt_id=request.attempt_id,
+                tool_name=READ_TOOL_NAME,
+                tool_version=1,
+                attempt=1,
+                request_json={
+                    "plan_job_id": request.plan_job_id,
+                    "goal_sha256": hashlib.sha256(
+                        request.goal.encode("utf-8"),
+                    ).hexdigest(),
+                    "input_count": len(request.frozen_inputs),
+                },
+                result_json={},
+                status="running",
+                duration_ms=0,
+                created_at=now,
+            )
+            session.add(invocation)
+            job = session.get(Job, request.job_id)
+            attempt = session.get(JobAttempt, request.attempt_id)
+            if job is not None:
+                job.tool_call_count += 1
+            if attempt is not None:
+                attempt.tool_call_count += 1
             append_event(
                 session,
                 task_id=request.task_id,
@@ -242,7 +319,95 @@ class ReadJobExecutor:
                 severity="info",
                 message="开始读取文档",
                 data=ToolStartedEventData(tool_name=READ_TOOL_NAME),
-                created_at=self._clock.now(),
+                created_at=now,
+            )
+            session.commit()
+            return invocation.id
+
+    def _finish_tool_invocation(
+        self,
+        invocation_id: str,
+        status: str,
+        duration_ms: int,
+        result_json: dict[str, object],
+    ) -> None:
+        with self._session_factory() as session:
+            invocation = session.get(ToolInvocation, invocation_id)
+            if invocation is None:
+                return
+            invocation.status = status
+            invocation.duration_ms = duration_ms
+            invocation.result_json = result_json
+            session.commit()
+
+    def _persist_failure(
+        self,
+        request: JobExecutionRequest,
+        invocation_id: str,
+        outcome: JobExecutionOutcome,
+        duration_ms: int,
+    ) -> None:
+        now = self._clock.now()
+        error_code = outcome.error_code or ErrorCode.TOOL_FAILED.value
+        error_message = outcome.error_message or outcome.summary
+        result_json: dict[str, object] = {
+            "status": "failed",
+            "error_code": error_code,
+            "error_message": error_message,
+            "duration_ms": duration_ms,
+        }
+        with self._session_factory() as session:
+            invocation = session.get(ToolInvocation, invocation_id)
+            if invocation is not None:
+                invocation.status = "failed"
+                invocation.duration_ms = duration_ms
+                invocation.result_json = result_json
+            session.add(
+                ValidationResult(
+                    task_id=request.task_id,
+                    turn_id=request.turn_id,
+                    job_id=request.job_id,
+                    job_attempt_id=request.attempt_id,
+                    artifact_id=None,
+                    validator=READ_VALIDATOR,
+                    status="failed",
+                    severity="error",
+                    summary=error_message,
+                    evidence_json={
+                        "error_code": error_code,
+                        "duration_ms": duration_ms,
+                    },
+                    created_at=now,
+                ),
+            )
+            append_event(
+                session,
+                task_id=request.task_id,
+                turn_id=request.turn_id,
+                job_id=request.job_id,
+                event_type="tool.finished",
+                severity="error",
+                message="document read failed",
+                data=ToolFinishedEventData(
+                    tool_name=READ_TOOL_NAME,
+                    status="failed",
+                    duration_ms=duration_ms,
+                ),
+                created_at=now,
+            )
+            append_event(
+                session,
+                task_id=request.task_id,
+                turn_id=request.turn_id,
+                job_id=request.job_id,
+                event_type="validation.finished",
+                severity="error",
+                message="read validation failed",
+                data=ValidationFinishedEventData(
+                    validator=READ_VALIDATOR,
+                    status="failed",
+                ),
+                created_at=now,
             )
             session.commit()
 
@@ -324,9 +489,28 @@ class ReadJobExecutor:
 
 EMPTY_DOCUMENT = "EMPTY_DOCUMENT"
 EMPTY_DATASET = "EMPTY_DATASET"
+REQUESTED_LINE_NOT_FOUND = "REQUESTED_LINE_NOT_FOUND"
+
+_REQUESTED_LINE_PATTERNS = (
+    re.compile(r"\bline\s*#?\s*(\d+)\b", re.IGNORECASE),
+    re.compile(r"\b(\d+)\s*(?:st|nd|rd|th)?\s*line\b", re.IGNORECASE),
+    re.compile(r"\u7b2c\s*(\d+)\s*\u884c"),
+    re.compile(r"\u884c\s*(\d+)"),
+)
 
 
-def _describe_text(file_name: str, data: bytes) -> ReadExtraction:
+def _requested_line(goal: str) -> int | None:
+    for pattern in _REQUESTED_LINE_PATTERNS:
+        match = pattern.search(goal)
+        if match is None:
+            continue
+        number = int(match.group(1))
+        if number > 0:
+            return number
+    return None
+
+
+def _describe_text(file_name: str, data: bytes, goal: str) -> ReadExtraction:
     decoded = decode_text(data)
     document = parse_text_document(decoded.text)
     if not document.lines or not document.text.strip():
@@ -337,6 +521,29 @@ def _describe_text(file_name: str, data: bytes) -> ReadExtraction:
             ),
             citations=(),
             warnings=(EMPTY_DOCUMENT,),
+        )
+    requested_line = _requested_line(goal)
+    if requested_line is not None:
+        if requested_line > len(document.lines):
+            return ReadExtraction(
+                summary=(
+                    f"{file_name} has {len(document.lines)} lines; "
+                    f"line {requested_line} does not exist."
+                ),
+                citations=(),
+                warnings=(REQUESTED_LINE_NOT_FOUND,),
+            )
+        line = document.lines[requested_line - 1]
+        citation = SourceCitation(
+            file_name=file_name,
+            locator=f"line:{requested_line}",
+            detail=f"line {requested_line} of {len(document.lines)}",
+        )
+        return ReadExtraction(
+            summary=(
+                f"[{file_name} {citation.locator}]\n{line.text}"
+            ),
+            citations=(citation,),
         )
     excerpt = document.lines[:EXCERPT_LINES]
     last_line = excerpt[-1].number if excerpt else 1
@@ -353,7 +560,11 @@ def _describe_text(file_name: str, data: bytes) -> ReadExtraction:
     return ReadExtraction(summary=summary, citations=(citation,))
 
 
-def _describe_csv(file_name: str, document: CsvDocument) -> ReadExtraction:
+def _describe_csv(
+    file_name: str,
+    document: CsvDocument,
+    goal: str,
+) -> ReadExtraction:
     header = "、".join(document.column_names) or "（无表头）"
     if not document.records:
         return ReadExtraction(
@@ -363,6 +574,43 @@ def _describe_csv(file_name: str, document: CsvDocument) -> ReadExtraction:
             ),
             citations=(),
             warnings=(EMPTY_DATASET,),
+        )
+    requested_line = _requested_line(goal)
+    if requested_line is not None:
+        for record in document.records:
+            if record.line_start <= requested_line <= record.line_end:
+                locator = (
+                    f"line:{record.line_start}"
+                    if record.line_start == record.line_end
+                    else f"line:{record.line_start}-{record.line_end}"
+                )
+                citation = SourceCitation(
+                    file_name=file_name,
+                    locator=locator,
+                    detail=(
+                        f"CSV record at physical line {requested_line}; "
+                        f"columns {header}"
+                    ),
+                )
+                row = " | ".join(
+                    f"{column}: {value}"
+                    for column, value in zip(
+                        document.column_names,
+                        record.values,
+                        strict=True,
+                    )
+                )
+                return ReadExtraction(
+                    summary=f"[{file_name} {locator}]\n{row}",
+                    citations=(citation,),
+                )
+        return ReadExtraction(
+            summary=(
+                f"{file_name} has no data record at physical line "
+                f"{requested_line}."
+            ),
+            citations=(),
+            warnings=(REQUESTED_LINE_NOT_FOUND,),
         )
     records = document.records[:EXCERPT_RECORDS]
     rows = [" | ".join(record.values) for record in records]

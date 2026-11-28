@@ -3,15 +3,22 @@
 The model never hands the builder free-form text. It returns a structured spec
 that this module validates; the compiler then decides whether the target format
 can be built directly or must be split into a generation job plus a conversion
-job (``Design.md`` 5.4 item 6).
+job (``Design.md`` 6.10).
 """
 
 from __future__ import annotations
 
-from typing import Self
+from typing import Self, cast
 from uuid import UUID
 
-from pydantic import Field, JsonValue, TypeAdapter, ValidationError, model_validator
+from pydantic import (
+    Field,
+    JsonValue,
+    TypeAdapter,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 
 from app.api.errors import ErrorCode
 from app.api.schemas.common import ContractModel
@@ -20,11 +27,19 @@ from app.scheduling.errors import PlanValidationError
 
 MAX_SECTIONS = 40
 MAX_TABLE_COLUMNS = 30
+MAX_COLLECTION_ITEMS = 100
 
 
 class GenerationTable(ContractModel):
     columns: list[str] = Field(min_length=1, max_length=MAX_TABLE_COLUMNS)
     rows: list[list[str]] = Field(default_factory=list[list[str]])
+
+    @field_validator("columns")
+    @classmethod
+    def _columns_must_not_be_blank(cls, value: list[str]) -> list[str]:
+        if any(not item.strip() for item in value):
+            raise ValueError("table columns must not be blank")
+        return value
 
     @model_validator(mode="after")
     def _row_width_matches_columns(self) -> Self:
@@ -32,8 +47,7 @@ class GenerationTable(ContractModel):
         for index, row in enumerate(self.rows):
             if len(row) != width:
                 raise ValueError(
-                    f"第 {index + 1} 行的列数与 columns 不一致"
-                    f"（{len(row)} != {width}）",
+                    f"table row {index + 1} has {len(row)} cells; expected {width}",
                 )
         return self
 
@@ -41,16 +55,51 @@ class GenerationTable(ContractModel):
 class GenerationSection(ContractModel):
     heading: str = Field(min_length=1, max_length=200)
     level: int = Field(default=1, ge=1, le=3)
+    required_facts: list[str] = Field(default_factory=list[str])
     paragraphs: list[str] = Field(default_factory=list[str])
     bullets: list[str] = Field(default_factory=list[str])
     table: GenerationTable | None = None
 
     @model_validator(mode="after")
     def _section_has_content(self) -> Self:
-        has_text = any(item.strip() for item in self.paragraphs) or bool(self.bullets)
-        if not has_text and self.table is None:
-            raise ValueError("章节必须包含段落、要点或表格中的至少一项")
+        text_items = (
+            *self.required_facts,
+            *self.paragraphs,
+            *self.bullets,
+        )
+        if any(not item.strip() for item in text_items):
+            raise ValueError("section text items must not be blank")
+        if not any(item.strip() for item in text_items) and self.table is None:
+            raise ValueError("section requires a fact, paragraph, bullet, or table")
         return self
+
+
+class GenerationStructure(ContractModel):
+    sections: list[GenerationSection] = Field(
+        default_factory=list[GenerationSection],
+        max_length=MAX_SECTIONS,
+    )
+    tables: list[GenerationTable] = Field(
+        default_factory=list[GenerationTable],
+        max_length=MAX_COLLECTION_ITEMS,
+    )
+    slides: list[dict[str, JsonValue]] | None = Field(
+        default=None,
+        max_length=MAX_COLLECTION_ITEMS,
+    )
+
+    @model_validator(mode="after")
+    def _structure_has_content_and_unique_headings(self) -> Self:
+        headings = [section.heading for section in self.sections]
+        if len(set(headings)) != len(headings):
+            raise ValueError("section headings must be unique")
+        if not self.sections and not self.tables and not self.slides:
+            raise ValueError("generation structure must contain content")
+        return self
+
+
+class GenerationTheme(ContractModel):
+    name: str = Field(default="plain_business", min_length=1, max_length=100)
 
 
 class GenerationSpec(ContractModel):
@@ -58,19 +107,67 @@ class GenerationSpec(ContractModel):
 
     title: str = Field(min_length=1, max_length=200)
     target_format: SupportedFormat
-    sections: list[GenerationSection] = Field(
-        min_length=1,
-        max_length=MAX_SECTIONS,
+    source_refs: list[str] = Field(
+        default_factory=list[str],
+        max_length=MAX_COLLECTION_ITEMS,
     )
+    structure: GenerationStructure
+    images: list[dict[str, JsonValue]] = Field(
+        default_factory=list[dict[str, JsonValue]],
+        max_length=MAX_COLLECTION_ITEMS,
+    )
+    theme: GenerationTheme = Field(default_factory=GenerationTheme)
+    constraints: list[str] = Field(
+        default_factory=list[str],
+        max_length=MAX_COLLECTION_ITEMS,
+    )
+    verification_assertions: list[str] = Field(
+        default_factory=list[str],
+        max_length=MAX_COLLECTION_ITEMS,
+    )
+
+    # Compatibility fields remain available to compiler inputs emitted by the
+    # earlier flat draft, while the serialized builder contract uses Design 6.10.
     source_file_ids: list[UUID] = Field(default_factory=list[UUID])
     style: str | None = Field(default=None, max_length=100)
 
-    @model_validator(mode="after")
-    def _unique_headings(self) -> Self:
-        headings = [section.heading for section in self.sections]
-        if len(set(headings)) != len(headings):
-            raise ValueError("章节标题不能重复")
-        return self
+    @model_validator(mode="before")
+    @classmethod
+    def _normalize_flat_draft(cls, value: object) -> object:
+        if not isinstance(value, dict):
+            return value
+        data: dict[str, object] = dict(cast("dict[str, object]", value))
+        if "structure" not in data and "sections" in data:
+            data["structure"] = {"sections": data.pop("sections")}
+        if "source_refs" not in data and "source_file_ids" in data:
+            source_ids = data["source_file_ids"]
+            if isinstance(source_ids, list):
+                data["source_refs"] = [
+                    str(item) for item in cast("list[object]", source_ids)
+                ]
+        if "source_file_ids" not in data and isinstance(data.get("source_refs"), list):
+            parsed_ids: list[str] = []
+            source_refs = cast("list[object]", data["source_refs"])
+            for item in source_refs:
+                try:
+                    parsed_ids.append(str(UUID(str(item))))
+                except (TypeError, ValueError):
+                    continue
+            data["source_file_ids"] = parsed_ids
+        if "theme" not in data and isinstance(data.get("style"), str):
+            data["theme"] = {"name": data["style"]}
+        return data
+
+    @field_validator("source_refs", "constraints", "verification_assertions")
+    @classmethod
+    def _items_must_not_be_blank(cls, value: list[str]) -> list[str]:
+        if any(not item.strip() for item in value):
+            raise ValueError("generation text items must not be blank")
+        return value
+
+    @property
+    def sections(self) -> list[GenerationSection]:
+        return self.structure.sections
 
 
 def _problems(exc: ValidationError) -> list[str]:
@@ -88,7 +185,7 @@ def parse_generation_spec(
     if structure is None:
         raise PlanValidationError(
             ErrorCode.GENERATION_SPEC_INVALID,
-            "从零生成缺少结构化生成规格",
+            "generation spec is required",
             details={"problem": "structure_missing"},
         )
     try:
@@ -96,7 +193,7 @@ def parse_generation_spec(
     except ValidationError as exc:
         raise PlanValidationError(
             ErrorCode.GENERATION_SPEC_INVALID,
-            "从零生成规格不符合要求的结构",
+            "generation spec does not match the contract",
             details={"problems": _problems(exc)},
         ) from exc
 
@@ -114,15 +211,30 @@ _JSON_OBJECT: TypeAdapter[dict[str, JsonValue]] = TypeAdapter(
 )
 
 
-def spec_payload(spec: GenerationSpec) -> dict[str, JsonValue]:
+def spec_payload(
+    spec: GenerationSpec,
+    *,
+    target_format: SupportedFormat | None = None,
+) -> dict[str, JsonValue]:
     """Deterministic, path-free representation handed to the builder."""
 
     payload: dict[str, object] = {
         "title": spec.title,
-        "target_format": spec.target_format.value,
-        "style": spec.style,
-        "section_count": len(spec.sections),
-        "sections": [section.model_dump(mode="json") for section in spec.sections],
-        "source_file_ids": [str(item) for item in spec.source_file_ids],
+        "target_format": (target_format or spec.target_format).value,
+        "source_refs": spec.source_refs,
+        "structure": {
+            "sections": [
+                section.model_dump(mode="json") for section in spec.structure.sections
+            ],
+            "tables": [
+                table.model_dump(mode="json") for table in spec.structure.tables
+            ],
+            "slides": spec.structure.slides,
+        },
+        "images": spec.images,
+        "theme": spec.theme.model_dump(mode="json"),
+        "constraints": spec.constraints,
+        "verification_assertions": spec.verification_assertions,
+        "section_count": len(spec.structure.sections),
     }
     return _JSON_OBJECT.validate_python(payload)
