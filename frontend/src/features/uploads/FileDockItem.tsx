@@ -5,7 +5,7 @@
 import { Button, Tag, Tooltip } from 'antd';
 import { CloseOutlined } from '@ant-design/icons';
 
-import type { UploadRecord, UploadStatus } from '../../lib/api/types';
+import type { FileRole, UploadRecord, UploadStatus } from '../../lib/api/types';
 import { formatBytes } from './validation';
 import { FileRoleBadge } from './FileRoleBadge';
 
@@ -40,6 +40,7 @@ export interface UploadItem {
   /** 本地浅校验或后端预检给出的可读原因。 */
   reason?: string | null;
   warnings?: string[];
+  candidateRoles?: FileRole[];
   record?: UploadRecord;
   /** 本地浅校验未通过，不能提交。 */
   localRejected?: boolean;
@@ -63,7 +64,13 @@ export function FileDockItem({ item, onRemove }: FileDockItemProps) {
         <span className="file-dock-item__meta">
           <Tag>{item.formatLabel}</Tag>
           <span className="file-dock-item__size">{formatBytes(item.sizeBytes)}</span>
-          <FileRoleBadge role={item.record ? null : null} />
+          {item.candidateRoles?.length ? (
+            item.candidateRoles.map((role) => (
+              <FileRoleBadge key={role} role={role} />
+            ))
+          ) : (
+            <FileRoleBadge role={null} />
+          )}
           <Tag color={rejected ? 'error' : STATUS_COLORS[item.status as UploadStatus]}>
             {rejected ? '已拒绝' : UPLOAD_STATUS_LABELS[item.status as UploadStatus]}
           </Tag>

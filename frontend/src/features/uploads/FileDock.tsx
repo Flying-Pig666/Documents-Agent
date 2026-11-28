@@ -2,11 +2,12 @@
  * T12 上传坞（Design §12.4 自定义 FileDock）。
  *
  * 职责：拖放 / 选择 0 至 10 个文件；逐个展示上传、预检状态、大小、格式与警告；
- * 失败文件不可被选中提交；提交前可移除。候选角色选择属于后续任务，本组件只展示占位徽标。
+ * 失败文件不可被选中提交；提交前可移除。组件展示基于上传事实推导的候选角色，
+ * 最终角色选择和依据交互留给后续任务。
  *
  * 上传与删除复用 `lib/api/client`，不在这里硬编码接口路径。
  */
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, Upload } from 'antd';
 
 import {
@@ -21,8 +22,16 @@ import {
   validateLocalFile,
 } from './validation';
 import { FileDockItem, type UploadItem } from './FileDockItem';
+import { candidateRolesForUpload } from './roleCandidates';
+import './uploads.css';
 
 const ACCEPT = Object.keys(SUPPORTED_SUFFIXES).join(',');
+let nextLocalFileId = 0;
+
+function createLocalFileKey(): string {
+  nextLocalFileId += 1;
+  return `local-${nextLocalFileId}`;
+}
 
 function reasonFromError(error: unknown): string {
   if (error instanceof ContractError) {
@@ -39,6 +48,7 @@ function recordToItem(record: UploadRecord): UploadItem {
     formatLabel: record.format,
     status: record.status,
     warnings: record.preflight.warnings,
+    candidateRoles: candidateRolesForUpload(record),
     record,
   };
 }
@@ -54,16 +64,23 @@ export function FileDock({ onItemsChange }: FileDockProps) {
   const [items, setItems] = useState<UploadItem[]>([]);
   const [notice, setNotice] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const cancelledKeysRef = useRef(new Set<string>());
+  const previousItemsRef = useRef(items);
+
+  useEffect(() => {
+    if (previousItemsRef.current === items) return;
+    previousItemsRef.current = items;
+    onItemsChange?.(items);
+  }, [items, onItemsChange]);
 
   const emitChange = useCallback(
     (next: UploadItem[] | ItemsUpdater) => {
       setItems((prev) => {
         const resolved = typeof next === 'function' ? next(prev) : next;
-        onItemsChange?.(resolved);
         return resolved;
       });
     },
-    [onItemsChange],
+    [],
   );
 
   const removeItem = useCallback(
@@ -75,6 +92,8 @@ export function FileDock({ onItemsChange }: FileDockProps) {
         // 后端未消费的暂存文件删除失败时，仍从本地列表移除，避免阻塞用户；
         // 后端 TTL 会清理过期 staging。
         await deleteUpload(target.record.upload_id).catch(() => undefined);
+      } else {
+        cancelledKeysRef.current.add(key);
       }
       emitChange(items.filter((item) => item.key !== key));
     },
@@ -97,11 +116,15 @@ export function FileDock({ onItemsChange }: FileDockProps) {
       }
       const acceptedFiles = files.slice(0, room);
 
-      const pending: UploadItem[] = acceptedFiles.map((file) => {
-        const validation = validateLocalFile(file);
+      const pendingEntries = acceptedFiles.map((file) => ({
+        file,
+        key: createLocalFileKey(),
+        validation: validateLocalFile(file),
+      }));
+      const pending: UploadItem[] = pendingEntries.map(({ file, key, validation }) => {
         if (!validation.accepted) {
           return {
-            key: `local-${file.name}-${file.size}`,
+            key,
             fileName: file.name,
             sizeBytes: file.size,
             formatLabel: validation.format ?? '未知',
@@ -111,7 +134,7 @@ export function FileDock({ onItemsChange }: FileDockProps) {
           };
         }
         return {
-          key: `local-${file.name}-${file.size}`,
+          key,
           fileName: file.name,
           sizeBytes: file.size,
           formatLabel: validation.format ?? '未知',
@@ -120,18 +143,21 @@ export function FileDock({ onItemsChange }: FileDockProps) {
       });
       emitChange([...items, ...pending]);
 
-      for (const file of acceptedFiles) {
-        const validation = validateLocalFile(file);
+      for (const { file, key: pendingKey, validation } of pendingEntries) {
         if (!validation.accepted) continue;
 
-        const pendingKey = `local-${file.name}-${file.size}`;
         try {
           const record = await uploadFile(file);
+          if (cancelledKeysRef.current.delete(pendingKey)) {
+            await deleteUpload(record.upload_id).catch(() => undefined);
+            continue;
+          }
           emitChange((prev) => [
             ...prev.filter((item) => item.key !== pendingKey),
             recordToItem(record),
           ]);
         } catch (error) {
+          cancelledKeysRef.current.delete(pendingKey);
           emitChange((prev) =>
             prev.map((item) =>
               item.key === pendingKey
@@ -154,17 +180,22 @@ export function FileDock({ onItemsChange }: FileDockProps) {
     fileInputRef.current?.click();
   };
 
-  const acceptedCount = items.filter((item) => !item.localRejected && item.record).length;
+  const acceptedCount = items.filter(
+    (item) =>
+      !item.localRejected && item.record?.status === 'validated',
+  ).length;
 
   return (
     <section className="file-dock" aria-label="文档上传区">
       <div className="file-dock__dropzone" onClick={openFilePicker}>
         <Upload.Dragger
-          accept={ACCEPT}
           multiple
           showUploadList={false}
           openFileDialogOnClick={false}
-          beforeUpload={() => Upload.LIST_IGNORE}
+          beforeUpload={(file, fileList) => {
+            if (file === fileList[0]) void addFiles(fileList);
+            return Upload.LIST_IGNORE;
+          }}
         >
           <p className="file-dock__title">拖拽文件到此处，或点击选择文件</p>
           <p className="file-dock__hint">
