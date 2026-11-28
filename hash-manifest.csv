@@ -1,0 +1,8 @@
+file_path,file_name,sha256_hash,file_size,format,source,scale,version,target
+agent-fixtures/txt-minimal-v01.txt,txt-minimal-v01.txt,17a038015e9060d8748fa0b24ae22f7f56c5c1591f95bca91e601fbb2878c435,2859,UTF-8 TXT(无BOM),真实样本文档（本地固化）,8行短文本，2859字节,v01,离线：文件读取、文本分片、RAG入库、预览
+agent-fixtures/csv-minimal-v01.csv,csv-minimal-v01.csv,ad0568aa4e512e713cb1067be2af9edf6f66e0b683ca2f1791bacce4a7191b53,56890,UTF-8 CSV(逗号分隔，字段带引号),真实样本文档（本地固化）,1034行×6列表格，56890字节,v01,离线：表格解析、字段抽取、结构化工具调用
+agent-fixtures/docx-minimal-v01.docx,docx-minimal-v01.docx,58211ac149c4b05110cb95959f0f5f529333af5aea060d5a5baf096f531848b8,34375,DOCX(Office OpenXML),真实样本文档（本地固化）,真实多段落文档，34375字节,v01,离线：docx文档解析、文本抽取、文档工具测试
+agent-fixtures/xlsx-minimal-v01.xlsx,xlsx-minimal-v01.xlsx,2561e1ac6c1e8c0d5c087b08a257f2ad416fd2e1d7229cabb702858aa25743fe,32924,XLSX,真实样本文档（本地固化）,真实表格工作簿，32924字节,v01,离线：表格解析、单元格读取、导出校验基准
+agent-fixtures/pptx-minimal-v01.pptx,pptx-minimal-v01.pptx,b721b780bbb34be50be104bdb1d20725419c682b559905bd4e9e1f5f95de66a0,895489,PPTX,真实样本文档（本地固化）,真实多页演示文稿，895489字节,v01,离线：PPT文本抽取、文档解析测试
+agent-fixtures/pdf-minimal-v01.pdf,pdf-minimal-v01.pdf,6b22904a7de5b77bf40598c37e94e01771485e1b900651b58bf50af7009f8056,581407,PDF(真实排版，非扫描件),真实样本文档（本地固化）,单页真实版面，581407字节,v01,离线：PDF文本提取、RAG检索基准
+agent-fixtures/png-minimal-v01.png,png-minimal-v01.png,8584304e18b4a91746ce5cf4564727efe7aa751a2c023545903216c68cde802b,2069007,PNG,真实样本文档（本地固化）,1280×853 真实图片，2069007字节,v01,离线：图片上传、前端预览、本地OCR测试
