@@ -123,6 +123,16 @@ pnpm --dir frontend dev
 
 任务事件流使用 SSE，支持 `after_event_id` 或 `Last-Event-ID` 续传。事件先持久化到 `execution_events`，再进行回放和实时广播；心跳不会写入数据库。
 
+结果交付接口：
+
+- `GET /api/v1/artifacts/{artifact_id}/download`
+- `GET /api/v1/result-groups/{result_group_id}/download`
+- `GET /api/v1/tasks/{task_id}/archive`
+- `DELETE /api/v1/tasks/{task_id}`
+- `DELETE /api/v1/tasks`
+
+单文件下载会校验文件大小和 SHA-256，并返回强 ETag。结果组和任务归档包含 `manifest.json`。
+
 当前支持的输入格式为 DOCX、XLSX、PPTX、PDF、CSV、MD、TXT、PNG、JPEG 和 WebP。单文件上限为 50 MB，MD/TXT 上限为 2 MB；宏文件和旧版 Office 格式会被拒绝。
 
 ## 数据目录

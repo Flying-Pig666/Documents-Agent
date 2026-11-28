@@ -583,6 +583,50 @@
         "title": "CursorPage[TaskSummary]",
         "type": "object"
       },
+      "DeleteOperation": {
+        "additionalProperties": false,
+        "properties": {
+          "deleted_task_count": {
+            "minimum": 0.0,
+            "title": "Deleted Task Count",
+            "type": "integer"
+          },
+          "operation_id": {
+            "format": "uuid",
+            "title": "Operation Id",
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/DeleteOperationStatus"
+          },
+          "target": {
+            "enum": [
+              "task",
+              "all_tasks"
+            ],
+            "title": "Target",
+            "type": "string"
+          }
+        },
+        "required": [
+          "operation_id",
+          "status",
+          "target",
+          "deleted_task_count"
+        ],
+        "title": "DeleteOperation",
+        "type": "object"
+      },
+      "DeleteOperationStatus": {
+        "enum": [
+          "queued",
+          "running",
+          "completed",
+          "failed"
+        ],
+        "title": "DeleteOperationStatus",
+        "type": "string"
+      },
       "DependencyState": {
         "enum": [
           "ready",
@@ -2818,7 +2862,108 @@
   },
   "openapi": "3.1.0",
   "paths": {
+    "/api/v1/artifacts/{artifact_id}/download": {
+      "get": {
+        "operationId": "download_artifact_api_v1_artifacts__artifact_id__download_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "artifact_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Artifact Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Download Artifact",
+        "tags": [
+          "delivery"
+        ]
+      }
+    },
+    "/api/v1/result-groups/{result_group_id}/download": {
+      "get": {
+        "operationId": "download_result_group_api_v1_result_groups__result_group_id__download_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "result_group_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Result Group Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Download Result Group",
+        "tags": [
+          "delivery"
+        ]
+      }
+    },
     "/api/v1/tasks": {
+      "delete": {
+        "operationId": "delete_all_tasks_api_v1_tasks_delete",
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeleteOperation"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Delete All Tasks",
+        "tags": [
+          "delivery"
+        ]
+      },
       "get": {
         "operationId": "list_tasks_api_v1_tasks_get",
         "parameters": [
@@ -2937,6 +3082,47 @@
       }
     },
     "/api/v1/tasks/{task_id}": {
+      "delete": {
+        "operationId": "delete_task_api_v1_tasks__task_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Task Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeleteOperation"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Delete Task",
+        "tags": [
+          "delivery"
+        ]
+      },
       "get": {
         "operationId": "get_task_api_v1_tasks__task_id__get",
         "parameters": [
@@ -2976,6 +3162,47 @@
         "summary": "Get Task",
         "tags": [
           "tasks"
+        ]
+      }
+    },
+    "/api/v1/tasks/{task_id}/archive": {
+      "get": {
+        "operationId": "download_task_archive_api_v1_tasks__task_id__archive_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Task Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Download Task Archive",
+        "tags": [
+          "delivery"
         ]
       }
     },
