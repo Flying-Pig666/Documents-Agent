@@ -1,11 +1,12 @@
-# pyright: reportGeneralTypeIssues=false, reportAttributeAccessIssue=false, reportOptionalMemberAccess=false, reportUnknownVariableType=false, reportUnknownMemberType=false, reportUnknownParameterType=false, reportUnknownArgumentType=false
+# pyright: reportMissingTypeStubs=false, reportUnknownMemberType=false, reportUnknownVariableType=false, reportUnknownArgumentType=false, reportAttributeAccessIssue=false, reportGeneralTypeIssues=false, reportOptionalMemberAccess=false, reportOperatorIssue=false
 """BE3 PPT 文档适配工具。
 
-读取源 .pptx；生成写入全新文件。不导入 ToolRegistry。
+提取幻灯片、形状坐标、备注，检测 SmartArt/动画并告警，支持哈希校验。
 """
 
 from __future__ import annotations
 
+import hashlib
 from pathlib import Path
 from typing import Any
 
@@ -23,15 +24,22 @@ from backend.app.office.common import (
 )
 
 
+def _calculate_sha256(file_path: Path) -> str:
+    """计算文件的 SHA-256 哈希值。"""
+    sha256_hash = hashlib.sha256()
+    with open(file_path, "rb") as f:
+        for byte_block in iter(lambda: f.read(4096), b""):
+            sha256_hash.update(byte_block)
+    return sha256_hash.hexdigest()
+
+
 class PptExtractTextParams(BaseModel):
     """PPT 文本提取参数。"""
-
     pptx_path: str = Field(..., description="staging 中 .pptx 文件的路径字符串")
 
 
 class PptGenerateFromOutlineParams(BaseModel):
     """从大纲生成新 PPT 的参数。"""
-
     output_path: str = Field(..., description="新 .pptx 输出路径")
     title: str = Field(..., min_length=1, description="封面标题")
     slides: list[dict[str, Any]] = Field(
@@ -45,7 +53,7 @@ class PptGenerateFromOutlineParams(BaseModel):
 
 PPT_EXTRACT_TEXT_META = ToolMeta(
     name="ppt_extract_text",
-    description="提取 PPT 每页的文本和表格内容，返回结构化 JSON。",
+    description="提取 PPT 每页的文本、形状坐标、备注，以及检测 SmartArt/动画并告警。",
     parameters_schema=PptExtractTextParams.model_json_schema(),
 )
 
@@ -57,7 +65,7 @@ PPT_GENERATE_FROM_OUTLINE_META = ToolMeta(
 
 
 def ppt_extract_text(pptx_path: str) -> dict[str, Any]:
-    """提取 PPT 文本和表格。"""
+    """提取 PPT 文本、形状坐标、备注，并检测特殊对象。"""
     path = Path(pptx_path)
     if not path.exists():
         return fail(CODE_FILE_NOT_FOUND, f"PPT 文件不存在: {pptx_path}")
@@ -65,38 +73,64 @@ def ppt_extract_text(pptx_path: str) -> dict[str, Any]:
         return fail(CODE_UNSUPPORTED_FORMAT, f"不是 .pptx 文件: {pptx_path}")
 
     try:
+        hash_before = _calculate_sha256(path)
         prs = Presentation(str(path))
         slides_data: list[dict[str, Any]] = []
+        warnings: list[str] = []
 
         for s_idx, slide in enumerate(prs.slides):
             texts: list[str] = []
-            tables: list[list[list[str]]] = []
+            shapes_data: list[dict[str, Any]] = []
+
+            # 获取备注
+            notes_text = ""
+            if slide.has_notes_slide and slide.notes_slide.notes_text_frame:
+                notes_text = slide.notes_slide.notes_text_frame.text.strip()
+
+            # 检查 XML 中是否包含 SmartArt (dgm 命名空间) 或 动画 (p:timing)
+            slide_xml = slide.element.xml
+            if "dgm" in slide_xml:
+                warnings.append(f"第 {s_idx} 页包含 SmartArt 图形，无法完全确认渲染效果。")
+            if "<p:timing>" in slide_xml:
+                warnings.append(f"第 {s_idx} 页包含动画效果，无法确认最终播放状态。")
 
             for shape in slide.shapes:
+                # 提取形状坐标和尺寸
+                shape_info = {
+                    "name": shape.name,
+                    "shape_type": str(shape.shape_type),
+                    "left": shape.left,
+                    "top": shape.top,
+                    "width": shape.width,
+                    "height": shape.height,
+                }
+                shapes_data.append(shape_info)
+
                 if getattr(shape, "has_text_frame", False):
                     for para in shape.text_frame.paragraphs:
                         text = para.text.strip()
                         if text:
                             texts.append(text)
-                if getattr(shape, "has_table", False):
-                    table = shape.table
-                    rows: list[list[str]] = []
-                    for row in table.rows:
-                        rows.append([cell.text.strip() for cell in row.cells])
-                    tables.append(rows)
 
             slides_data.append(
                 {
                     "slide_index": s_idx,
                     "texts": texts,
-                    "tables": tables,
+                    "notes": notes_text,
+                    "shapes": shapes_data,
                 }
             )
 
+        hash_after = _calculate_sha256(path)
+        if hash_before != hash_after:
+            return fail(CODE_PROCESSING_ERROR, "原 PPT 文件哈希发生变化！")
+
         return make_result(
             data={
+                "file_hash": hash_before,
                 "slide_count": len(slides_data),
                 "slides": slides_data,
+                "warnings": warnings,
             }
         )
     except Exception as exc:  # noqa: BLE001
@@ -161,23 +195,3 @@ def ppt_generate_from_outline(
         )
     except Exception as exc:  # noqa: BLE001
         return fail(CODE_PROCESSING_ERROR, f"PPT 生成失败: {exc}")
-
-
-# ---------------------------------------------------------------------------
-# 【待BE1/BE2骨架完成后取消注释接入】
-# ---------------------------------------------------------------------------
-# from backend.app.core.tool_registry import ToolRegistry  # noqa: ERA001
-#
-# def register_ppt_tools(registry: ToolRegistry) -> None:  # noqa: ERA001
-#     registry.register(
-#         name=PPT_EXTRACT_TEXT_META.name,
-#         description=PPT_EXTRACT_TEXT_META.description,
-#         parameters_schema=PPT_EXTRACT_TEXT_META.parameters_schema,
-#         func=ppt_extract_text,
-#     )  # noqa: ERA001
-#     registry.register(
-#         name=PPT_GENERATE_FROM_OUTLINE_META.name,
-#         description=PPT_GENERATE_FROM_OUTLINE_META.description,
-#         parameters_schema=PPT_GENERATE_FROM_OUTLINE_META.parameters_schema,
-#         func=ppt_generate_from_outline,
-#     )  # noqa: ERA001
