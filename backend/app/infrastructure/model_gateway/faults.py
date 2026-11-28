@@ -18,10 +18,23 @@ from app.infrastructure.model_gateway.gateway import (
 
 @dataclass(frozen=True, slots=True)
 class ModelFault:
-    operation: ModelOperation
+    operation: ModelOperation | None
     code: ModelErrorCode
     message: str | None = None
     http_status: int | None = None
+    retryable: bool | None = None
+    details: tuple[str, ...] = ()
+    times: int = 1
+
+    def __post_init__(self) -> None:
+        if self.times < 1:
+            raise ValueError("故障注入次数必须至少为一次")
+
+
+@dataclass(slots=True)
+class _FaultState:
+    fault: ModelFault
+    remaining: int
 
 
 class FaultInjectingModelGateway:
@@ -31,20 +44,33 @@ class FaultInjectingModelGateway:
         faults: Iterable[ModelFault] = (),
     ) -> None:
         self._delegate = delegate
-        self._faults = list(faults)
+        self._faults = [_FaultState(fault, fault.times) for fault in faults]
+
+    @property
+    def pending_faults(self) -> tuple[ModelFault, ...]:
+        return tuple(state.fault for state in self._faults)
 
     def inject(self, fault: ModelFault) -> None:
-        self._faults.append(fault)
+        self._faults.append(_FaultState(fault, fault.times))
+
+    def clear(self) -> None:
+        self._faults.clear()
 
     def _raise_fault(self, operation: ModelOperation) -> None:
-        for index, fault in enumerate(self._faults):
-            if fault.operation is operation:
+        for index, state in enumerate(self._faults):
+            if state.fault.operation not in (None, operation):
+                continue
+            state.remaining -= 1
+            if state.remaining <= 0:
                 del self._faults[index]
-                raise ModelGatewayError(
-                    fault.code,
-                    fault.message,
-                    http_status=fault.http_status,
-                )
+            fault = state.fault
+            raise ModelGatewayError(
+                fault.code,
+                fault.message,
+                http_status=fault.http_status,
+                retryable=fault.retryable,
+                details=fault.details,
+            )
 
     async def understand(
         self,

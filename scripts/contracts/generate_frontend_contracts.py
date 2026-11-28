@@ -37,6 +37,13 @@ def _event_type(model: type[BaseModel]) -> str:
 def render_event_contract() -> str:
     events = _event_classes()
     event_types = [_event_type(model) for model in events]
+    duplicates = sorted(
+        {event_type for event_type in event_types if event_types.count(event_type) > 1},
+    )
+    if duplicates:
+        raise ValueError(
+            "SSE 事件判别值重复：" + ", ".join(duplicates),
+        )
     event_types_source = "\n".join(f'  "{event_type}",' for event_type in event_types)
     event_union_source = "\n".join(
         f'  | components["schemas"]["{model.__name__}"]' for model in events

@@ -41,6 +41,7 @@ backend/
     application/         应用服务与用例编排
     infrastructure/
       db/                SQLAlchemy、Alembic 连接与模型
+      model_gateway/     模型协议、假模型、故障注入和 OpenAI 兼容适配
       office/            Office 依赖探测和后续 COM 适配
       uploads/           上传暂存与静默校验
     worker/              后台 Worker，后续阶段实现
@@ -63,6 +64,10 @@ docs/                    设计规格与实施记录
 | `DOC_AGENT_API_HOST` | `127.0.0.1` | API 监听地址 |
 | `DOC_AGENT_API_PORT` | `8000` | API 监听端口 |
 | `LOG_LEVEL` | `INFO` | `DEBUG`、`INFO`、`WARNING`、`ERROR` 或 `CRITICAL` |
+| `MODEL_BASE_URL` | 空 | OpenAI 兼容接口地址，例如 `https://example.com/v1`；外部地址必须使用 HTTPS，明文 HTTP 仅允许本机回环地址 |
+| `MODEL_API_KEY` | 空 | 模型密钥，只从环境变量读取，不写入源码或日志 |
+| `MODEL_TEXT_NAME` | 空 | 文本模型名称 |
+| `MODEL_VISION_NAME` | `MODEL_TEXT_NAME` | 视觉模型名称，未配置时与文本模型相同 |
 | `MODEL_REQUEST_TIMEOUT_SECONDS` | `60` | 外部模型请求超时 |
 | `DOC_AGENT_MAX_MODEL_CALLS_PER_JOB` | `12` | 单 Job 模型调用上限 |
 | `DOC_AGENT_MAX_TOOL_CALLS_PER_JOB` | `30` | 单 Job 工具调用上限 |
@@ -73,7 +78,9 @@ docs/                    设计规格与实施记录
 
 模型地址、模型名称和 API Key 在接入真实模型适配器时通过本机环境或受限配置提供。任何密钥都不得写入源码、数据库、事件、前端响应或普通日志。
 
-本地测试使用 `FakeModelGateway`，可在无网络条件下执行意图理解、DAG 规划和视觉观察。`FaultInjectingModelGateway` 可注入超时、429 和 Schema 错误；`FixedClock` 与集成测试 Worker 驱动保证调用顺序和时间戳可重复。
+本地测试使用 `FakeModelGateway`，可在无网络条件下执行意图理解、DAG 规划和视觉观察；支持静态响应、按调用顺序排队响应，以及按输入哈希键控的响应。`FaultInjectingModelGateway` 可针对单个操作或全部操作注入超时、429、Schema 错误等故障，可指定次数、重试性和错误详情；`FixedClock` 与集成测试 Worker 驱动保证调用顺序和时间戳可重复。
+
+`OpenAICompatGateway` 是真实的 OpenAI 兼容 Provider 适配器，实现结构化 JSON Schema 输出校验、429 和 5xx 网络错误的受预算重试、稳定错误码、用量统计与密钥脱敏。业务层只依赖 `ModelGateway` 协议，不直接依赖供应商 SDK。HTTP 传输通过 `ProviderTransport` 注入，集成测试使用桩传输，不需要真实网络或密钥。
 
 ## 安装与初始化
 
@@ -165,7 +172,12 @@ CI 在每次推送和 Pull Request 上并行执行 Python、前端和契约检�
 uv run python -m scripts.contracts.generate_frontend_contracts
 ```
 
-该命令重新导出 `backend/openapi.json`，生成 `frontend/src/lib/api/schema.d.ts` 和 SSE 判别联合 `frontend/src/lib/api/events.generated.ts`。提交前用 `--check` 验证生成文件没有漂移。
+该命令重新导出 `backend/openapi.json`，生成 `frontend/src/lib/api/schema.d.ts` 和 SSE 判别联合 `frontend/src/lib/api/events.generated.ts`。提交前用 `--check` 验证生成文件没有漂移。契约差异也可由不依赖前端工具链的纯 Python 测试检查：
+
+```powershell
+uv run pytest backend/tests/integration/test_contract_drift.py
+uv run pytest backend/tests/integration -q
+```
 
 ## 开发规范
 
@@ -232,7 +244,7 @@ docs: document local environment and Git workflow
 
 ## 当前已知边界
 
-- Worker、Agent DAG、文档工具和格式转换尚未实现。
+- Worker、Agent DAG、文档工具和格式转换尚未实现；Provider 适配器已完成但尚未接入 Worker 主链路。
 - 前端目前是最小 Vite 基础，不是完整三栏工作台。
 - Office 状态探测不代表所有渲染操作已经可用。
 - PDF 仅作为只读输入或后续注册转换结果，不支持编辑。
