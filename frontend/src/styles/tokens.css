@@ -1,0 +1,35 @@
+/*
+ * Direction: Design.md §12.3 视觉令牌 + §12.7 响应式规则（FE4 主题基线）。
+ * 值必须与 src/styles/tokens.ts 完全一致，由 tokens.test.ts 断言；
+ * 这里只声明变量，不写组件布局，避免与三栏外壳（shell.css）互相覆盖。
+ */
+:root {
+  --color-nav: #14233a;
+  --color-primary: #2457d6;
+  --color-primary-soft: #eaf0ff;
+  --color-canvas: #f8fafc;
+  --color-surface: #ffffff;
+  --color-surface-2: #f4f7fb;
+  --color-text: #1f2d42;
+  --color-text-muted: #6d7c91;
+  --color-border: #dfe5ed;
+  --color-success: #18704a;
+  --color-warning: #a35f12;
+  --color-danger: #c23b3b;
+
+  --radius-sm: 4px;
+  --radius-md: 8px;
+  --space-unit: 4px;
+
+  --font-sans: "Microsoft YaHei UI", "Segoe UI", "PingFang SC", sans-serif;
+  --header-h: 56px;
+  --sidebar-w: 248px;
+
+  /* 预览与结果区的语义令牌：只在本模块内使用 */
+  --preview-stage-bg: #eef2f8;
+  --preview-cell-max: 320px;
+  --preview-rail-w: 92px;
+  --result-warning-bg: #fdf4e7;
+  --result-success-bg: #eaf5ef;
+  --result-danger-bg: #fbeceb;
+}
