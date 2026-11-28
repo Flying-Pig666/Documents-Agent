@@ -1,16 +1,16 @@
-# pyright: reportMissingTypeStubs=false, reportUnknownMemberType=false, reportUnknownVariableType=false, reportGeneralTypeIssues=false, reportAttributeAccessIssue=false, reportOptionalMemberAccess=false
-"""BE3 PDF 文档适配工具。
+# pyright: reportMissingTypeStubs=false, reportUnknownMemberType=false, reportUnknownVariableType=false, reportUnknownArgumentType=false, reportAttributeAccessIssue=false
+"""BE3 PDF 文档适配工具（基于 PyMuPDF）。
 
-只读源 PDF，所有产出写入新路径；返回统一 JSON 契约。
-不导入 ToolRegistry。
+提取文本、坐标、阅读顺序，并进行文件哈希校验。
 """
 
 from __future__ import annotations
 
+import hashlib
 from pathlib import Path
 from typing import Any
 
-import pypdfium2 as pdfium
+import pymupdf
 from pydantic import BaseModel, Field
 
 from backend.app.office.common import (
@@ -25,10 +25,20 @@ from backend.app.office.common import (
 
 
 # ---------------------------------------------------------------------------
-# 参数模型（Pydantic，用于生成 JSON Schema）
+# 内部工具函数
 # ---------------------------------------------------------------------------
+def _calculate_sha256(file_path: Path) -> str:
+    """计算文件的 SHA-256 哈希值。"""
+    sha256_hash = hashlib.sha256()
+    with open(file_path, "rb") as f:
+        for byte_block in iter(lambda: f.read(4096), b""):
+            sha256_hash.update(byte_block)
+    return sha256_hash.hexdigest()
 
 
+# ---------------------------------------------------------------------------
+# 参数模型
+# ---------------------------------------------------------------------------
 class PdfTextExtractParams(BaseModel):
     """PDF 全文/分页文本提取参数。"""
 
@@ -57,12 +67,11 @@ class PdfRenderPageParams(BaseModel):
 
 
 # ---------------------------------------------------------------------------
-# 工具元信息（与业务逻辑解耦）
+# 工具元信息
 # ---------------------------------------------------------------------------
-
 PDF_EXTRACT_TEXT_META = ToolMeta(
     name="pdf_extract_text",
-    description="提取 PDF 文件的文本内容，可指定页范围；返回每页文本和全文。",
+    description="提取 PDF 文本内容（含坐标与阅读顺序），并返回文件哈希校验值。",
     parameters_schema=PdfTextExtractParams.model_json_schema(),
 )
 
@@ -76,38 +85,30 @@ PDF_RENDER_PAGE_META = ToolMeta(
 # ---------------------------------------------------------------------------
 # 业务函数
 # ---------------------------------------------------------------------------
-
-
 def pdf_extract_text(
     pdf_path: str,
     page_indices: list[int] | None = None,
 ) -> dict[str, Any]:
-    """提取 PDF 文本。
-
-    Args:
-        pdf_path: staging PDF 路径字符串。
-        page_indices: 可选，0-based 页索引列表；None 表示全部页。
-
-    Returns:
-        统一 JSON：data 包含 pages（每页文本）和 full_text。
-    """
+    """提取 PDF 文本、坐标、阅读顺序，并校验原文件哈希不变。"""
     path = Path(pdf_path)
     if not path.exists():
         return fail(CODE_FILE_NOT_FOUND, f"PDF 文件不存在: {pdf_path}")
     if path.suffix.lower() != ".pdf":
         return fail(CODE_UNSUPPORTED_FORMAT, f"不是 PDF 文件: {pdf_path}")
 
-    doc: pdfium.PdfDocument | None = None
     try:
-        doc = pdfium.PdfDocument(str(path))
+        # 1. 提取前的哈希
+        hash_before = _calculate_sha256(path)
+
+        doc = pymupdf.open(str(path))
         total = len(doc)
 
         if page_indices is not None:
             if any(i < 0 or i >= total for i in page_indices):
+                doc.close()
                 return fail(
                     CODE_INVALID_ARGUMENT,
-                    f"page_indices 越界；总页数={total}，"
-                    f"收到={page_indices}",
+                    f"page_indices 越界；总页数={total}，收到={page_indices}",
                 )
             indices = page_indices
         else:
@@ -115,28 +116,46 @@ def pdf_extract_text(
 
         pages: list[dict[str, Any]] = []
         for idx in indices:
-            page = doc[idx]
-            text_page = page.get_textpage()
-            try:
-                text = text_page.get_text_range()
-            finally:
-                text_page.close()
-                page.close()
-            pages.append({"page_index": idx, "text": text})
+            page = doc.load_page(idx)
+            # sort=True 会按坐标自动进行阅读顺序排序
+            text_dict = page.get_text("dict", sort=True)
+            
+            blocks_data = []
+            for block in text_dict.get("blocks", []):
+                if block.get("type") == 0:  # 纯文本块
+                    for line in block.get("lines", []):
+                        for span in line.get("spans", []):
+                            text = span.get("text", "").strip()
+                            if text:
+                                blocks_data.append({
+                                    "text": text,
+                                    "bbox": [round(x, 2) for x in span.get("bbox", [])]
+                                })
+            
+            pages.append({
+                "page_index": idx,
+                "blocks": blocks_data
+            })
 
-        full_text = "\n".join(p["text"] for p in pages)
+        # 2. 提取后的哈希
+        hash_after = _calculate_sha256(path)
+        doc.close()
+
+        if hash_before != hash_after:
+            return fail(
+                CODE_PROCESSING_ERROR,
+                "原 PDF 文件哈希发生变化，可能存在意外修改！"
+            )
+
         return make_result(
             data={
                 "total_pages": total,
+                "file_hash": hash_before,
                 "pages": pages,
-                "full_text": full_text,
             }
         )
     except Exception as exc:  # noqa: BLE001
         return fail(CODE_PROCESSING_ERROR, f"PDF 文本提取失败: {exc}")
-    finally:
-        if doc is not None:
-            doc.close()
 
 
 def pdf_render_page(
@@ -145,10 +164,7 @@ def pdf_render_page(
     output_path: str,
     scale: float = 2.0,
 ) -> dict[str, Any]:
-    """将 PDF 指定页渲染为 PNG。
-
-    源文件只读；输出路径必须不同于源路径。
-    """
+    """将 PDF 指定页渲染为 PNG，源文件只读。"""
     src = Path(pdf_path)
     dst = Path(output_path)
 
@@ -161,24 +177,30 @@ def pdf_render_page(
     if dst.suffix.lower() != ".png":
         return fail(CODE_INVALID_ARGUMENT, "输出路径必须为 .png")
 
-    doc: pdfium.PdfDocument | None = None
     try:
-        doc = pdfium.PdfDocument(str(src))
-        total = len(doc)
-        if page_index < 0 or page_index >= total:
+        hash_before = _calculate_sha256(src)
+        doc = pymupdf.open(str(src))
+        
+        if page_index < 0 or page_index >= len(doc):
+            doc.close()
             return fail(
                 CODE_INVALID_ARGUMENT,
-                f"page_index 越界；总页数={total}，收到={page_index}",
+                f"page_index 越界；总页数={len(doc)}，收到={page_index}",
             )
 
-        page = doc[page_index]
-        try:
-            bitmap = page.render(scale=scale)  # type: ignore
-            pil_image = bitmap.to_pil()
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            pil_image.save(str(dst), "PNG")
-        finally:
-            page.close()
+        page = doc.load_page(page_index)
+        # 使用 Matrix 进行缩放渲染
+        matrix = pymupdf.Matrix(scale, scale)
+        pix = page.get_pixmap(matrix=matrix, alpha=False)
+        
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        pix.save(str(dst))
+        
+        hash_after = _calculate_sha256(src)
+        doc.close()
+
+        if hash_before != hash_after:
+            return fail(CODE_PROCESSING_ERROR, "原 PDF 文件哈希发生变化！")
 
         return make_result(
             data={
@@ -190,27 +212,3 @@ def pdf_render_page(
         )
     except Exception as exc:  # noqa: BLE001
         return fail(CODE_PROCESSING_ERROR, f"PDF 渲染失败: {exc}")
-    finally:
-        if doc is not None:
-            doc.close()
-
-
-# ---------------------------------------------------------------------------
-# 【待BE1/BE2骨架完成后取消注释接入】
-# 模拟注册片段，当前不导入 ToolRegistry。
-# ---------------------------------------------------------------------------
-# from backend.app.core.tool_registry import ToolRegistry  # noqa: ERA001
-#
-# def register_pdf_tools(registry: ToolRegistry) -> None:  # noqa: ERA001
-#     registry.register(
-#         name=PDF_EXTRACT_TEXT_META.name,
-#         description=PDF_EXTRACT_TEXT_META.description,
-#         parameters_schema=PDF_EXTRACT_TEXT_META.parameters_schema,
-#         func=pdf_extract_text,
-#     )  # noqa: ERA001
-#     registry.register(
-#         name=PDF_RENDER_PAGE_META.name,
-#         description=PDF_RENDER_PAGE_META.description,
-#         parameters_schema=PDF_RENDER_PAGE_META.parameters_schema,
-#         func=pdf_render_page,
-#     )  # noqa: ERA001
