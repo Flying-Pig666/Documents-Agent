@@ -5,6 +5,7 @@ import {
   fireEvent,
   render,
   screen,
+  waitFor,
 } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import {
@@ -18,6 +19,7 @@ import {
 
 import App from './App';
 import { queryClient } from './app/queryClient';
+import { useShellStore } from './app/shellStore';
 
 const emptyTaskPage = {
   items: [],
@@ -34,6 +36,7 @@ function jsonResponse(body: unknown, status = 200): Response {
 
 beforeEach(() => {
   queryClient.clear();
+  useShellStore.setState({ activeView: 'conversation' });
   vi.stubGlobal(
     'fetch',
     vi.fn().mockResolvedValue(jsonResponse(emptyTaskPage)),
@@ -125,5 +128,78 @@ describe('application routes', () => {
     );
 
     expect(screen.getByText('暂无执行记录')).toBeTruthy();
+  });
+
+  it('submits a new modifying turn with the newest published baseline', async () => {
+    const taskId = '33333333-3333-3333-3333-333333333333';
+    const artifactId = '55555555-5555-5555-5555-555555555555';
+    const detail = {
+      task_id: taskId,
+      title: '季度报告修订',
+      status: 'succeeded',
+      current_turn_id: '66666666-6666-6666-6666-666666666666',
+      aggregate: {},
+      turns: [],
+      jobs: [],
+      uploaded_files: [],
+      artifacts: [
+        {
+          artifact_id: artifactId,
+          job_id: '77777777-7777-7777-7777-777777777777',
+          kind: 'result',
+          format: 'docx',
+          sha256: 'abc',
+          size_bytes: 4096,
+          state: 'published',
+          published_at: '2026-11-28T09:00:00Z',
+        },
+      ],
+      result_groups: [],
+      recent_events: [],
+      created_at: '2026-11-28T08:00:00Z',
+      updated_at: '2026-11-28T09:00:00Z',
+      started_at: '2026-11-28T08:00:00Z',
+      finished_at: '2026-11-28T09:00:00Z',
+    };
+    const fetchMock = vi.fn(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (init?.method === 'POST' && url === `/api/v1/tasks/${taskId}/turns`) {
+          return jsonResponse(detail, 202);
+        }
+        if (url === `/api/v1/tasks/${taskId}`) {
+          return jsonResponse(detail);
+        }
+        return jsonResponse(emptyTaskPage);
+      },
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(
+      <MemoryRouter initialEntries={[`/tasks/${taskId}`]}>
+        <App />
+      </MemoryRouter>,
+    );
+
+    expect(
+      await screen.findByRole('heading', { name: '继续修改' }),
+    ).toBeTruthy();
+    fireEvent.change(screen.getByLabelText('修改指令'), {
+      target: { value: '把结论移动到第一章' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: '提交修改' }));
+
+    await waitFor(() => {
+      const postCall = fetchMock.mock.calls.find(
+        ([input, init]) =>
+          init?.method === 'POST'
+          && String(input) === `/api/v1/tasks/${taskId}/turns`,
+      );
+      expect(postCall).toBeTruthy();
+      expect(JSON.parse(String(postCall?.[1]?.body))).toEqual({
+        instruction: '把结论移动到第一章',
+        base_refs: [{ kind: 'artifact', id: artifactId }],
+      });
+    });
   });
 });
