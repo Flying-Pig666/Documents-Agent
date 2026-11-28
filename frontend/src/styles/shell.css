@@ -11,6 +11,9 @@
   --color-text: #1f2d42;
   --color-text-muted: #6d7c91;
   --color-border: #dfe5ed;
+  --color-success: #18704a;
+  --color-warning: #a35f12;
+  --color-danger: #c23b3b;
   --radius-md: 8px;
   --sidebar-w: 248px;
   --header-h: 56px;
