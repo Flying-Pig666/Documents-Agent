@@ -1,31 +1,43 @@
 # Fixture 数据集目录
-> 维护：数据&联调组
-本目录存放夹具、转换样例、评测集、预期输出基准、固定哈希校验清单与演示样例，用于自动化测试、Agent效果评测、接口联调校验。
+
+> 维护：数据与联调组
+
+本目录存放固定输入样例、转换样例、评测集、预期输出、SHA-256 清单和离线校验工具，用于自动化测试、Agent 效果评测和接口联调。
 
 ## 目录结构
-fixture
+
+```text
+data/fixture/
 ├── README.md
-├── cases
-│   ├── eval_set.json       # 机器评测集
-│   ├── eval_set.md         # 评测集可读版
-│   └── demo_samples.json   # 演示样例
-├── transform
-│   ├── transform_sample.json
-│   └── transform_sample.md
-├── expected
-│   ├── expected_output.json
-│   └── expected_hash.md
-└── docs
-└── spec.md
+├── hash-manifest.csv
+├── verify.ps1
+├── samples/
+│   ├── txt-minimal-v01.txt
+│   ├── csv-minimal-v01.csv
+│   ├── docx-minimal-v01.docx
+│   ├── xlsx-minimal-v01.xlsx
+│   ├── pptx-minimal-v01.pptx
+│   ├── pdf-minimal-v01.pdf
+│   └── png-minimal-v01.png
+├── cases/
+├── transform/
+├── expected/
+└── docs/
+    └── minimal-fixtures.md
+```
+
 ## 职责说明
-1. 夹具（Fixture）：固定输入、基准预期，自动化测试脚本读取
-2. 预期结果：定义Agent应当输出的关键内容、应当调用的工具
-3. 固定哈希：对所有JSON夹具文件做SHA256校验，防止意外篡改
-4. 转换样例：自然语言输入 → 结构化参数 → 工具调用序列示例
-5. 评测集：批量Case，用来统计Agent通过率
-6. 演示数据：用于前端Demo展示、汇报
+
+1. `samples/`：只读的最小格式样例，供离线解析、预览和工具测试使用。
+2. `hash-manifest.csv`：记录文件路径、SHA-256、大小、来源、规模和预期用途。
+3. `verify.ps1`：手工快速校验夹具字节。
+4. `backend/tests/test_fixture_manifest.py`：CI 中执行的离线完整性测试。
+5. `cases/`、`transform/`、`expected/`：后续评测集、转换样例和预期结果目录。
 
 ## 协作规则
-- 修改任意夹具JSON，必须同步更新 expected_hash.md
-- 修改预期结果，需要和前后端同步评审
-- JSON文件必须保证合法可解析
+
+- 已发布样例不得原地修改；需要变更时新增版本并保留旧文件。
+- 修改样例后必须同步更新 `hash-manifest.csv`。
+- 提交前运行 `uv run pytest backend/tests/test_fixture_manifest.py`。
+- 需要手工排查时运行 `powershell -File .\data\fixture\verify.ps1`。
+- 夹具不得依赖网络、绝对路径或外部资源。
