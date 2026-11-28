@@ -9,6 +9,7 @@
  * 跨任务引用由后端兜底拒绝；前端只渲染本任务详情内的数据，不提供跨任务入口。
  */
 import type {
+  ArtifactSummary,
   ArtifactState,
   BaseRef,
   SupportedFormat,
@@ -17,6 +18,7 @@ import type {
 import { formatBytes } from '../uploads/validation';
 
 const PUBLISHED: ArtifactState = 'published';
+const RESULT_ARTIFACT: ArtifactSummary['kind'] = 'result';
 
 export type BaselineOrigin = 'uploaded_file' | 'artifact';
 
@@ -34,6 +36,13 @@ export function listBaselineCandidates(
   detail: TaskDetail | null | undefined,
 ): BaselineCandidate[] {
   const candidates: BaselineCandidate[] = [];
+  const resultLabels = new Map<string, string>();
+
+  for (const group of detail?.result_groups ?? []) {
+    for (const artifactId of group.artifact_ids ?? []) {
+      resultLabels.set(artifactId, group.label);
+    }
+  }
 
   for (const file of detail?.uploaded_files ?? []) {
     candidates.push({
@@ -46,12 +55,24 @@ export function listBaselineCandidates(
     });
   }
 
-  for (const artifact of detail?.artifacts ?? []) {
-    if (artifact.state !== PUBLISHED) continue;
+  const publishedResults = (detail?.artifacts ?? [])
+    .filter(
+      (artifact) =>
+        artifact.state === PUBLISHED && artifact.kind === RESULT_ARTIFACT,
+    )
+    .sort((left, right) => {
+      const byPublishedAt = publishedTime(right) - publishedTime(left);
+      return byPublishedAt || left.artifact_id.localeCompare(right.artifact_id);
+    });
+
+  for (const artifact of publishedResults) {
+    const resultLabel =
+      resultLabels.get(artifact.artifact_id) ??
+      `${formatLabel(artifact.format)} 已发布结果`;
     candidates.push({
       ref: { kind: 'artifact', id: artifact.artifact_id },
       origin: 'artifact',
-      label: `${formatLabel(artifact.format)} 已发布结果`,
+      label: `${resultLabel} · #${artifact.artifact_id.slice(0, 8)}`,
       format: artifact.format,
       sizeBytes: artifact.size_bytes,
       publishedAt: artifact.published_at,
@@ -86,7 +107,21 @@ export function validSelectedRefs(
   candidates: BaselineCandidate[],
 ): BaseRef[] {
   const validKeys = new Set(candidates.map((candidate) => refKey(candidate.ref)));
-  return selected.filter((ref) => validKeys.has(refKey(ref)));
+  const seen = new Set<string>();
+  return selected.filter((ref) => {
+    const key = refKey(ref);
+    if (!validKeys.has(key) || seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
+/** 默认选中按发布时间倒序排列的第一条已发布结果。 */
+export function defaultBaselineRefs(
+  candidates: BaselineCandidate[],
+): BaseRef[] {
+  const newestResult = candidates.find((candidate) => candidate.origin === 'artifact');
+  return newestResult ? [newestResult.ref] : [];
 }
 
 export function hasAnyCandidate(candidates: BaselineCandidate[]): boolean {
@@ -96,6 +131,7 @@ export function hasAnyCandidate(candidates: BaselineCandidate[]): boolean {
 export interface BaselineSubmitCheck {
   ready: boolean;
   reason: string | null;
+  refs: BaseRef[];
 }
 
 /**
@@ -109,15 +145,22 @@ export function checkBaselineForSubmit(args: {
 }): BaselineSubmitCheck {
   const valid = validSelectedRefs(args.selected, args.candidates);
   if (!args.requiresBaseline) {
-    return { ready: true, reason: null };
+    return { ready: true, reason: null, refs: valid };
   }
   if (valid.length === 0) {
     return {
       ready: false,
       reason: '修改类请求需要选择原件或最新已发布结果作为基准',
+      refs: valid,
     };
   }
-  return { ready: true, reason: null };
+  return { ready: true, reason: null, refs: valid };
+}
+
+function publishedTime(candidate: { published_at: string | null }): number {
+  if (!candidate.published_at) return 0;
+  const parsed = Date.parse(candidate.published_at);
+  return Number.isNaN(parsed) ? 0 : parsed;
 }
 
 function formatLabel(format: SupportedFormat): string {

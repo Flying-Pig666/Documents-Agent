@@ -67,3 +67,34 @@
 .baseline-selector__warning {
   flex: 0 0 auto;
 }
+
+.turn-composer {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+  padding-top: 4px;
+}
+
+.turn-composer__title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--color-text);
+}
+
+.turn-composer__form {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+  padding-top: 12px;
+  border-top: 1px solid var(--color-border);
+}
+
+.turn-composer__label {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--color-text);
+}

@@ -29,6 +29,7 @@ import {
   type WorkspaceView,
 } from './app/shellStore';
 import { appTheme } from './app/theme';
+import { TurnComposer } from './features/baselines/TurnComposer';
 import { ResultsPanel } from './features/results/ResultsPanel';
 import { TaskSidebar } from './features/tasks/TaskSidebar';
 import { TaskStatusLabel } from './features/tasks/taskStatus';
@@ -152,7 +153,9 @@ function WorkspacePage({ taskId }: { taskId?: string }) {
                 }
               />
             ) : null}
-            {taskId || activeView !== 'conversation' ? (
+            {taskId && activeView === 'conversation' && taskQuery.data ? (
+              <TurnComposer task={taskQuery.data} />
+            ) : taskId || activeView !== 'conversation' ? (
               <div className="panel-placeholder">
                 <div>
                   <strong>{content.emptyTitle}</strong>
