@@ -5,6 +5,7 @@ from app.documents.text.decoder import (
     TextDecodingError,
     TextEncodingUncertainError,
     decode_text,
+    encode_text,
 )
 
 
@@ -60,4 +61,8 @@ def test_decode_text_requires_confirmation_for_control_characters() -> None:
 
     assert error.value.code == "TEXT_ENCODING_UNCERTAIN"
     assert error.value.details["candidate_encoding"] == "gb18030"
+
+
+def test_encode_text_defaults_to_utf8_without_bom() -> None:
+    assert encode_text("中文") == "中文".encode()
 

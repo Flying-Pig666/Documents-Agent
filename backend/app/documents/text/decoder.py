@@ -47,6 +47,7 @@ _BOMS: tuple[tuple[bytes, str], ...] = (
     (b"\xff\xfe", "utf-16-le"),
     (b"\xfe\xff", "utf-16-be"),
 )
+_OUTPUT_ENCODINGS = frozenset({"utf-8", "gb18030", "utf-16-le", "utf-16-be"})
 
 
 def decode_text(data: bytes) -> DecodedText:
@@ -104,6 +105,31 @@ def decode_text(data: bytes) -> DecodedText:
         requires_confirmation=False,
         warnings=("gb18030_fallback",),
     )
+
+
+def encode_text(
+    text: str,
+    *,
+    encoding: str = "utf-8",
+    with_bom: bool = False,
+) -> bytes:
+    """Encode text as a new UTF-8 artifact by default."""
+
+    if encoding not in _OUTPUT_ENCODINGS:
+        raise TextDecodingError(
+            "不支持的目标文本编码",
+            details={"encoding": encoding},
+        )
+    payload = text.encode(encoding, errors="strict")
+    if not with_bom:
+        return payload
+    if encoding == "utf-8":
+        return b"\xef\xbb\xbf" + payload
+    if encoding == "utf-16-le":
+        return b"\xff\xfe" + payload
+    if encoding == "utf-16-be":
+        return b"\xfe\xff" + payload
+    return payload
 
 
 def _strict_decode(data: bytes, encoding: str) -> str:
