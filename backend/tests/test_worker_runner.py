@@ -31,6 +31,7 @@ from app.worker.runner import ReadyJob, WorkerRunner
 from sqlalchemy import select
 
 from backend.tests.support.agent_fixtures import (
+    TestDatabase,
     create_task_with_turn,
     fixed_clock,
     generation_structure,
@@ -40,10 +41,48 @@ from backend.tests.support.agent_fixtures import (
 
 
 class RecordingExecutor:
-    def __init__(self, outcomes: list[JobExecutionOutcome] | None = None) -> None:
+    """Publishes a fake artifact for delivery jobs so successors can run.
+
+    T59 requires a published artifact before a dependent job is schedulable, so a
+    delivery job that returns success without publishing would block its
+    successor on purpose.
+    """
+
+    def __init__(
+        self,
+        outcomes: list[JobExecutionOutcome] | None = None,
+        *,
+        database: TestDatabase | None = None,
+    ) -> None:
         self.requests: list[JobExecutionRequest] = []
         self._outcomes = list(outcomes or [])
+        self._database = database
         self.completed = 0
+
+    def _publish(self, request: JobExecutionRequest) -> None:
+        if self._database is None:
+            return
+        sessions = self._database.sessions
+        with sessions() as session:
+            artifact = Artifact(
+                task_id=request.task_id,
+                turn_id=request.turn_id,
+                job_id=request.job_id,
+                kind="result",
+                format=request.target_format or "docx",
+                relative_path=f"tasks/{request.task_id}/artifacts/{request.job_id}.bin",
+                sha256="f" * 64,
+                size_bytes=8,
+                state="published",
+                is_latest_working=False,
+                metadata_json={},
+            )
+            session.add(artifact)
+            session.flush()
+            job = session.get(Job, request.job_id)
+            if job is not None:
+                job.result_artifact_id = artifact.id
+            session.commit()
 
     async def execute(self, request: JobExecutionRequest) -> JobExecutionOutcome:
         self.requests.append(request)
@@ -51,6 +90,8 @@ class RecordingExecutor:
             outcome = self._outcomes.pop(0)
         else:
             outcome = JobExecutionOutcome.succeeded(f"{request.job_type} 完成")
+        if outcome.status != "failed" and request.job_type != "read":
+            self._publish(request)
         self.completed += 1
         return outcome
 
@@ -186,6 +227,71 @@ def test_open_attempt_uses_persisted_max_after_previous_crash(
     assert attempt is not None and attempt.attempt_no == 2
     assert job is not None and job.attempt_count == 2
     assert list(attempt_numbers) == [1, 2]
+
+
+def test_successful_retry_clears_previous_job_error(tmp_path: Path) -> None:
+    database = prepare_database(tmp_path)
+    clock = fixed_clock()
+    task_id, turn_id, _ = create_task_with_turn(database.sessions)
+    with database.sessions() as session:
+        job = Job(
+            task_id=task_id,
+            turn_id=turn_id,
+            plan_index=0,
+            job_type="convert",
+            goal="Convert the file",
+            status=JobStatus.FAILED.value,
+            dependency_state="ready",
+            execution_spec_json={"plan_job_id": "convert-1"},
+            error_json={"code": "TOOL_FAILED", "message": "first attempt failed"},
+        )
+        session.add(job)
+        session.flush()
+        attempt = JobAttempt(
+            job_id=job.id,
+            attempt_no=2,
+            status="running",
+        )
+        session.add(attempt)
+        session.flush()
+        job_id = job.id
+        attempt_id = attempt.id
+        session.commit()
+
+    runner = _runner(database, clock, FakeModelGateway(responses={}))
+    claimed = ClaimedTask(
+        task_id=task_id,
+        turn_id=turn_id,
+        worker_id="worker-test",
+        lease_expires_at=clock.now() + timedelta(seconds=60),
+    )
+    ready = ReadyJob(
+        job_row_id=job_id,
+        turn_id=turn_id,
+        plan_job_id="convert-1",
+        job_type="convert",
+        goal="Convert the file",
+        artifact_slot=None,
+        target_format="pdf",
+        execution_spec={"plan_job_id": "convert-1"},
+        attempt_count=1,
+    )
+
+    runner._record_outcome(
+        claimed,
+        ready,
+        JobExecutionOutcome.succeeded("retry succeeded"),
+        attempt_id,
+    )
+
+    with database.sessions() as session:
+        stored_job = session.get(Job, job_id)
+        stored_attempt = session.get(JobAttempt, attempt_id)
+    assert stored_job is not None
+    assert stored_job.status == JobStatus.SUCCEEDED.value
+    assert stored_job.error_json is None
+    assert stored_attempt is not None
+    assert stored_attempt.status == "succeeded"
 
 
 @pytest.mark.asyncio
@@ -412,7 +518,7 @@ async def test_executor_runs_ready_jobs_serially_and_aggregates(
             ),
         },
     )
-    executor = RecordingExecutor()
+    executor = RecordingExecutor(database=database)
 
     result = await _runner(database, clock, gateway, executor=executor).run_once()
 
@@ -506,7 +612,7 @@ async def test_dependent_job_runs_after_its_predecessor(tmp_path: Path) -> None:
             ),
         },
     )
-    executor = RecordingExecutor()
+    executor = RecordingExecutor(database=database)
 
     result = await _runner(database, clock, gateway, executor=executor).run_once()
 
@@ -552,6 +658,7 @@ async def test_failed_predecessor_blocks_the_dependent_job(tmp_path: Path) -> No
     )
     executor = RecordingExecutor(
         [JobExecutionOutcome.failed("TOOL_FAILED", "构建失败")],
+        database=database,
     )
 
     result = await _runner(database, clock, gateway, executor=executor).run_once()
@@ -631,7 +738,7 @@ async def test_lease_loss_mid_dispatch_does_not_finalize_the_task(
             ),
         },
     )
-    executor = RecordingExecutor()
+    executor = RecordingExecutor(database=database)
     lease = LeaseLostAfterOneJob(
         database.sessions,
         clock,
