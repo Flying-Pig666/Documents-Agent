@@ -113,12 +113,38 @@ function Get-PdfFacts([string]$Path) {
 }
 
 function Get-PngFacts([string]$Path) {
-    Add-Type -AssemblyName System.Drawing
-    $img = [System.Drawing.Image]::FromFile($Path)
-    try {
-        [ordered]@{ width = $img.Width; height = $img.Height; pixelFormat = $img.PixelFormat.ToString() }
+    $bytes = [System.IO.File]::ReadAllBytes($Path)
+    $signature = [byte[]](0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A)
+    for ($index = 0; $index -lt $signature.Length; $index++) {
+        if ($bytes[$index] -ne $signature[$index]) {
+            throw "Invalid PNG signature: $Path"
+        }
     }
-    finally { $img.Dispose() }
+
+    $width = (
+        ([uint32]$bytes[16] -shl 24) -bor
+        ([uint32]$bytes[17] -shl 16) -bor
+        ([uint32]$bytes[18] -shl 8) -bor
+        [uint32]$bytes[19]
+    )
+    $height = (
+        ([uint32]$bytes[20] -shl 24) -bor
+        ([uint32]$bytes[21] -shl 16) -bor
+        ([uint32]$bytes[22] -shl 8) -bor
+        [uint32]$bytes[23]
+    )
+    $bitDepth = [int]$bytes[24]
+    $colorType = [int]$bytes[25]
+    $pixelFormat = switch ($colorType) {
+        0 { 'Format8bppIndexed' }
+        2 { if ($bitDepth -eq 8) { 'Format24bppRgb' } else { "Format${bitDepth}bppRgb" } }
+        3 { 'Format8bppIndexed' }
+        4 { 'Format32bppArgb' }
+        6 { 'Format32bppArgb' }
+        default { throw "Unsupported PNG color type: $colorType" }
+    }
+
+    [ordered]@{ width = $width; height = $height; pixelFormat = $pixelFormat }
 }
 
 function Get-FixtureFacts([string]$Path, [string]$Type) {
