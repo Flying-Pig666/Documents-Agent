@@ -15,6 +15,7 @@ scheduler never has to remember anything in memory.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import cast
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -47,10 +48,28 @@ def plan_job_row_ids(session: Session, turn_id: str) -> dict[str, str]:
     turn = session.get(TaskTurn, turn_id)
     if turn is None or turn.plan_json is None:
         return {}
-    mapping = dict(turn.plan_json).get("job_row_ids", {})
-    if not isinstance(mapping, dict):
+    raw = dict(turn.plan_json).get("job_row_ids")
+    mapping = _as_object_dict(raw)
+    if mapping is None:
         return {}
     return {str(plan_id): str(row_id) for plan_id, row_id in mapping.items()}
+
+
+def _as_object_dict(value: object) -> dict[object, object] | None:
+    """Narrow a stored JSON value to a plain mapping without trusting its keys."""
+
+    if not isinstance(value, dict):
+        return None
+    return cast("dict[object, object]", value)
+
+
+def _as_entry(value: object) -> dict[str, object] | None:
+    """Narrow one stored JSON entry into a string-keyed mapping."""
+
+    narrowed = _as_object_dict(value)
+    if narrowed is None:
+        return None
+    return {str(key): item for key, item in narrowed.items()}
 
 
 def published_artifact(session: Session, artifact_id: str | None) -> Artifact | None:
@@ -73,15 +92,17 @@ def materialize_job_inputs(
     """Freeze predecessor artifacts as this job's inputs, or report why not."""
 
     spec = dict(job.execution_spec_json)
-    declared = spec.get(PLAN_JOB_ARTIFACT_INPUTS, [])
-    if not isinstance(declared, list):
-        declared = []
+    raw_declared = spec.get(PLAN_JOB_ARTIFACT_INPUTS)
+    declared: list[object] = (
+        cast("list[object]", raw_declared) if isinstance(raw_declared, list) else []
+    )
 
     created: list[str] = []
     inherited: set[str] = set()
 
-    for entry in declared:
-        if not isinstance(entry, dict):
+    for raw_entry in declared:
+        entry = _as_entry(raw_entry)
+        if entry is None:
             continue
         plan_job_id = str(entry.get("job_id", ""))
         predecessor_row_id = row_ids.get(plan_job_id)

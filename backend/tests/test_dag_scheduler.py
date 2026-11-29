@@ -14,10 +14,18 @@ from uuid import uuid4
 
 import pytest
 from app.api.errors import ErrorCode
-from app.api.schemas.tasks import DependencyState, JobStatus, TaskStatus, TurnStatus
+from app.api.schemas.tasks import (
+    DependencyState,
+    JobStatus,
+    JobType,
+    TaskStatus,
+    TurnStatus,
+)
+from app.api.schemas.uploads import FileRole, SupportedFormat
 from app.infrastructure.db.models.artifact import Artifact
 from app.infrastructure.db.models.job import Job, JobAttempt, JobDependency, JobInput
 from app.infrastructure.db.models.task import Task, TaskTurn
+from app.infrastructure.model_gateway import FakeModelGateway
 from app.scheduling.errors import PlanValidationError
 from app.scheduling.inputs import materialize_job_inputs, plan_job_row_ids
 from app.worker.executor import JobExecutionOutcome, JobExecutionRequest
@@ -217,7 +225,10 @@ def runner_for(database, clock, executor) -> WorkerRunner:
     return WorkerRunner(
         session_factory=database.sessions,
         clock=clock,
-        gateway=None,  # planning is bypassed: the turn already carries its plan
+        # Planning is bypassed: the seeded turn already carries its plan, so the
+        # orchestrator never reaches the gateway. An empty FakeModelGateway keeps
+        # the dependency real without describing a second planning path.
+        gateway=FakeModelGateway(responses={}),
         lease=LeaseManager(database.sessions, clock, worker_id="w-dag"),
         executor=executor,
         idle_sleep_seconds=0.0,
@@ -522,18 +533,21 @@ def test_cyclic_plan_is_rejected_before_any_row_is_written() -> None:
     def job(job_id: str, depends_on: tuple[str, ...]) -> PlanJob:
         return PlanJob(
             job_id=job_id,
-            job_type="convert",
+            job_type=JobType.CONVERT,
             goal=job_id,
             input_refs=[
                 PlanInputRef(
                     kind="job_artifact",
                     id=depends_on[0],
-                    role="conversion_input",
+                    role=FileRole.CONVERSION_INPUT,
                     ordinal=0,
                 ),
             ],
             depends_on=list(depends_on),
-            output=PlanOutput(format="pdf", artifact_slot=f"{job_id}-out"),
+            output=PlanOutput(
+                format=SupportedFormat.PDF,
+                artifact_slot=f"{job_id}-out",
+            ),
             operation=PlanOperation(
                 tool="document.read",
                 arguments={},

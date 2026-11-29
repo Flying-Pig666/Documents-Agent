@@ -31,6 +31,7 @@ from app.worker.runner import ReadyJob, WorkerRunner
 from sqlalchemy import select
 
 from backend.tests.support.agent_fixtures import (
+    TestDatabase,
     create_task_with_turn,
     fixed_clock,
     generation_structure,
@@ -51,7 +52,7 @@ class RecordingExecutor:
         self,
         outcomes: list[JobExecutionOutcome] | None = None,
         *,
-        database: object | None = None,
+        database: TestDatabase | None = None,
     ) -> None:
         self.requests: list[JobExecutionRequest] = []
         self._outcomes = list(outcomes or [])
