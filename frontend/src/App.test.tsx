@@ -182,7 +182,7 @@ describe('application routes', () => {
     );
 
     expect(
-      await screen.findByRole('heading', { name: '继续修改' }),
+      await screen.findByRole('heading', { name: '继续处理' }),
     ).toBeTruthy();
     fireEvent.change(screen.getByLabelText('修改指令'), {
       target: { value: '把结论移动到第一章' },

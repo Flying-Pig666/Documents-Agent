@@ -20,6 +20,7 @@ from app.application.tasks import (
     InvalidCursorError,
     TaskInputUnavailableError,
     TaskNotFoundError,
+    TaskNotReadyError,
     TaskService,
 )
 from app.settings import AppSettings
@@ -118,6 +119,12 @@ def create_turn(
             code=ErrorCode.JOB_INPUT_UNAVAILABLE,
             message=str(exc),
             status_code=400,
+        ) from exc
+    except TaskNotReadyError as exc:
+        raise AppError(
+            code=ErrorCode.TASK_NOT_READY,
+            message=str(exc),
+            status_code=409,
         ) from exc
     except IdempotencyConflictError as exc:
         raise AppError(

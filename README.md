@@ -6,7 +6,7 @@
 
 - 已完成 FastAPI、React/Vite、SQLite、Alembic 和 OpenAPI 基础。
 - 已完成本地配置、数据目录守卫、健康检查、结构化 JSON 日志、上传 API 和任务 API。
-- Worker、Agent 规划、文档处理、格式转换、模板、生成和完整前端工作台仍在后续任务中实现。
+- BE3 的 PDF/Word/Excel/PPT 读取与编辑、Office COM 渲染和 PDF/Office/XLSX 预览已实现；Agent DAG、转换注册表、模板、生成和完整前端工作台仍在后续任务中接入。
 
 产品需求、技术设计和任务拆分分别以 [Requirements.md](Requirements.md)、[Design.md](Design.md) 和 [tasks.md](tasks.md) 为准。
 
@@ -244,9 +244,9 @@ docs: document local environment and Git workflow
 
 ## 当前已知边界
 
-- Worker、Agent DAG、文档工具和格式转换尚未实现；Provider 适配器已完成但尚未接入 Worker 主链路。
+- BE3 文档工具、Office COM 渲染和预览已实现；完整 Worker DAG、转换注册表、模板、生成和验证修复主链路仍待后续任务接入。
 - 前端目前是最小 Vite 基础，不是完整三栏工作台。
-- Office 状态探测不代表所有渲染操作已经可用。
+- 本机 COM smoke 已验证 Word、Excel、PowerPoint 到 PDF；不同 Office 版本和打印设置仍可能造成视觉差异。
 - PDF 仅作为只读输入或后续注册转换结果，不支持编辑。
 
 完整 MVP 边界和不在范围内的能力见 [Requirements.md](Requirements.md) 与 [Design.md](Design.md)。

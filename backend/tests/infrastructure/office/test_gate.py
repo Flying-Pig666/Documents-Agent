@@ -1,0 +1,271 @@
+# pyright: reportPrivateUsage=false
+from __future__ import annotations
+
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+import pytest
+
+from backend.app.infrastructure.office import gate as gate_module
+from backend.app.infrastructure.office.gate import (
+    OfficeComGate,
+    OfficeComTimeoutError,
+    OfficeUnavailableError,
+)
+from backend.app.infrastructure.office.status import detect_office_status
+
+
+class RecordingRunner:
+    def __init__(self, delay: float = 0.03) -> None:
+        self.delay = delay
+        self.active = 0
+        self.max_active = 0
+        self.calls: list[tuple[str, Path, Path, str]] = []
+        self._lock = threading.Lock()
+
+    def run(
+        self,
+        application: str,
+        source: Path,
+        output: Path,
+        operation: str,
+        timeout_seconds: int,
+    ) -> None:
+        del timeout_seconds
+        with self._lock:
+            self.active += 1
+            self.max_active = max(self.max_active, self.active)
+            self.calls.append((application, source, output, operation))
+        try:
+            time.sleep(self.delay)
+            output.write_bytes(b"%PDF-1.7\n% fake office output\n")
+        finally:
+            with self._lock:
+                self.active -= 1
+
+
+def test_gate_serializes_com_and_renders_word_to_new_pdf(
+    tmp_path: Path,
+) -> None:
+    runner = RecordingRunner()
+    gate = OfficeComGate(
+        timeout_seconds=10,
+        runner=runner,
+        platform="win32",
+    )
+    sources = [tmp_path / f"source-{index}.docx" for index in range(2)]
+    outputs = [tmp_path / f"result-{index}.pdf" for index in range(2)]
+    for source in sources:
+        source.write_bytes(b"fake docx")
+
+    threads = [
+        threading.Thread(
+            target=gate.render_word_to_pdf,
+            args=(source, output, tmp_path),
+        )
+        for source, output in zip(sources, outputs, strict=True)
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert runner.max_active == 1
+    assert len(runner.calls) == 2
+    assert all(call[0] == "word" for call in runner.calls)
+    assert all(call[3] == "pdf" for call in runner.calls)
+    assert all(output.read_bytes().startswith(b"%PDF") for output in outputs)
+    assert all(source.read_bytes() == b"fake docx" for source in sources)
+
+
+def test_gate_reports_timeout_and_rejects_overwrite(tmp_path: Path) -> None:
+    class TimeoutRunner(RecordingRunner):
+        def run(
+            self,
+            application: str,
+            source: Path,
+            output: Path,
+            operation: str,
+            timeout_seconds: int,
+        ) -> None:
+            del application, output, operation
+            del timeout_seconds
+            raise OfficeComTimeoutError(
+                "OFFICE_TIMEOUT",
+                f"COM timed out for {source.name}",
+            )
+
+    source = tmp_path / "source.docx"
+    output = tmp_path / "result.pdf"
+    source.write_bytes(b"fake docx")
+    gate = OfficeComGate(
+        timeout_seconds=1,
+        runner=TimeoutRunner(),
+        platform="win32",
+    )
+
+    with pytest.raises(OfficeComTimeoutError):
+        gate.render_word_to_pdf(source, output, tmp_path)
+
+    output.write_bytes(b"existing")
+    with pytest.raises(ValueError, match="already exists"):
+        gate.render_word_to_pdf(source, output, tmp_path)
+
+
+def test_gate_rejects_non_windows_execution(tmp_path: Path) -> None:
+    source = tmp_path / "source.docx"
+    source.write_bytes(b"fake docx")
+    gate = OfficeComGate(
+        timeout_seconds=1,
+        runner=RecordingRunner(),
+        platform="linux",
+    )
+
+    with pytest.raises(OfficeUnavailableError):
+        gate.render_word_to_pdf(source, tmp_path / "result.pdf", tmp_path)
+
+
+def test_gate_supports_word_field_updates_and_excel_recalculation(
+    tmp_path: Path,
+) -> None:
+    runner = RecordingRunner(delay=0)
+    gate = OfficeComGate(
+        timeout_seconds=10,
+        runner=runner,
+        platform="win32",
+    )
+    word_source = tmp_path / "source.docx"
+    excel_source = tmp_path / "source.xlsx"
+    word_source.write_bytes(b"fake docx")
+    excel_source.write_bytes(b"fake xlsx")
+
+    gate.update_word_fields(word_source, tmp_path / "fields.docx", tmp_path)
+    gate.recalculate_excel(
+        excel_source,
+        tmp_path / "recalculated.xlsx",
+        tmp_path,
+    )
+
+    assert [(call[0], call[3]) for call in runner.calls] == [
+        ("word", "fields"),
+        ("excel", "recalculate"),
+    ]
+    assert runner.calls[1][1] != excel_source
+    assert excel_source.read_bytes() == b"fake xlsx"
+
+
+def test_windows_timeout_cleanup_terminates_the_full_process_tree(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[list[str]] = []
+
+    def record(command: list[str], **_: object) -> None:
+        calls.append(command)
+
+    class Process:
+        pid = 4321
+
+        def kill(self) -> None:
+            pass
+
+    monkeypatch.setattr(gate_module.sys, "platform", "win32")
+    monkeypatch.setattr(gate_module.subprocess, "run", record)
+    gate_module._terminate_process_tree(Process())  # type: ignore[arg-type]
+
+    assert calls == [["taskkill", "/PID", "4321", "/T", "/F"]]
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="PowerShell process test")
+def test_powershell_runner_kills_real_timed_out_process(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(gate_module, "_POWERSHELL_SCRIPT", "Start-Sleep -Seconds 30")
+    runner = gate_module.PowerShellComRunner()
+    source = tmp_path / "source.docx"
+    source.write_bytes(b"source")
+    started = time.monotonic()
+
+    with pytest.raises(OfficeComTimeoutError):
+        runner.run(
+            "word",
+            source,
+            tmp_path / "output.pdf",
+            "pdf",
+            1,
+        )
+
+    assert time.monotonic() - started < 10
+
+
+def test_office_process_snapshot_only_tracks_automation_instances(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    commands: list[list[str]] = []
+
+    def fake_run(
+        command: list[str],
+        **_: object,
+    ) -> subprocess.CompletedProcess[str]:
+        commands.append(command)
+        return subprocess.CompletedProcess(
+            command,
+            0,
+            stdout="123\n456\n",
+            stderr="",
+        )
+
+    def fake_which(_: str) -> str:
+        return "powershell.exe"
+
+    monkeypatch.setattr(gate_module.sys, "platform", "win32")
+    monkeypatch.setattr(gate_module.subprocess, "run", fake_run)
+    monkeypatch.setattr(gate_module.shutil, "which", fake_which)
+
+    assert gate_module._office_process_ids("excel") == {123, 456}
+    script = commands[0][-1]
+    assert "Win32_Process" in script
+    assert "/automation" in script
+    assert "-Embedding" in script
+    assert "EXCEL.EXE" in script
+
+
+@pytest.mark.skipif(
+    sys.platform != "win32" or detect_office_status().status != "available",
+    reason="requires Windows with Microsoft Excel",
+)
+def test_real_hung_excel_automation_is_terminated_on_timeout(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        gate_module,
+        "_POWERSHELL_SCRIPT",
+        (
+            "$app = New-Object -ComObject Excel.Application; "
+            "$app.Visible = $false; "
+            "Start-Sleep -Seconds 30"
+        ),
+    )
+    source = tmp_path / "source.xlsx"
+    source.write_bytes(b"source")
+    runner = gate_module.PowerShellComRunner()
+
+    try:
+        with pytest.raises(OfficeComTimeoutError):
+            runner.run(
+                "excel",
+                source,
+                tmp_path / "output.pdf",
+                "pdf",
+                2,
+            )
+        deadline = time.monotonic() + 5
+        while gate_module._office_process_ids("excel") and time.monotonic() < deadline:
+            time.sleep(0.1)
+        assert gate_module._office_process_ids("excel") == set()
+    finally:
+        gate_module._terminate_office_automation_processes("excel")

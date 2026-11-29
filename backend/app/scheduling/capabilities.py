@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from typing import Protocol
 
 from app.api.schemas.uploads import SupportedFormat
+from app.conversion.registry import ConversionRegistry, default_conversion_registry
 
 READ_TOOL = "document.read"
 EDIT_TOOL = "document.edit"
@@ -79,3 +80,23 @@ class StaticCapabilityDirectory:
         target: SupportedFormat,
     ) -> bool:
         return (source, target) in self.conversions
+
+
+@dataclass(frozen=True, slots=True)
+class BE4CapabilityDirectory:
+    registry: ConversionRegistry
+    tools: frozenset[str] = _M1_TOOLS
+
+    @classmethod
+    def default(cls) -> BE4CapabilityDirectory:
+        return cls(registry=default_conversion_registry())
+
+    def supports_tool(self, tool: str) -> bool:
+        return tool in self.tools
+
+    def supports_conversion(
+        self,
+        source: SupportedFormat,
+        target: SupportedFormat,
+    ) -> bool:
+        return self.registry.supports_conversion(source, target)

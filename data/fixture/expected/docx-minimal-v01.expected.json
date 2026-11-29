@@ -1,0 +1,12 @@
+{
+    "fixture":  "docx-minimal-v01.docx",
+    "format":  "docx",
+    "fileSize":  36685,
+    "fileSha256":  "d433385c4386aab7aaa1f2fd2d2b50f4ed0f1346595c443e7eccdf3716be7b29",
+    "assertions":  {
+                       "paragraphs":  1,
+                       "textLength":  32,
+                       "textSha256":  "97e27f618428a76d2e80f95ee811f9bc82f8ad74c90ab1127d6d82ca669af8aa",
+                       "preview":  "Agent文档解析最小样例，用于docx文本抽取与文档工具测试。"
+                   }
+}
