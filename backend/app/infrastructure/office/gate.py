@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import base64
 import contextlib
-import csv
 import hashlib
 import os
 import shutil
@@ -195,14 +194,27 @@ _OFFICE_IMAGES: dict[OfficeApplication, str] = {
 def _office_process_ids(application: OfficeApplication) -> set[int]:
     if sys.platform != "win32":
         return set()
+    executable = shutil.which("powershell.exe") or shutil.which("powershell")
+    if executable is None:
+        return set()
+    script = (
+        "$target = '"
+        + _OFFICE_IMAGES[application]
+        + "'; "
+        "Get-CimInstance Win32_Process -Filter \"Name='$target'\" | "
+        "Where-Object { "
+        "$_.CommandLine -like '*/automation*' -or "
+        "$_.CommandLine -like '*-Embedding*' "
+        "} | "
+        "Select-Object -ExpandProperty ProcessId"
+    )
     result = subprocess.run(
         [
-            "tasklist",
-            "/FI",
-            f"IMAGENAME eq {_OFFICE_IMAGES[application]}",
-            "/FO",
-            "CSV",
-            "/NH",
+            executable,
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            script,
         ],
         capture_output=True,
         check=False,
@@ -211,20 +223,16 @@ def _office_process_ids(application: OfficeApplication) -> set[int]:
         errors="replace",
     )
     ids: set[int] = set()
-    for row in csv.reader(result.stdout.splitlines()):
-        if len(row) < 2:
-            continue
+    for row in result.stdout.splitlines():
         with contextlib.suppress(ValueError):
-            ids.add(int(row[1]))
+            ids.add(int(row.strip()))
     return ids
 
 
-def _terminate_new_office_processes(
+def _terminate_office_automation_processes(
     application: OfficeApplication,
-    before: set[int],
 ) -> None:
-    after = _office_process_ids(application)
-    for process_id in after - before:
+    for process_id in _office_process_ids(application):
         with contextlib.suppress(OSError):
             subprocess.run(
                 ["taskkill", "/PID", str(process_id), "/F"],
@@ -267,7 +275,6 @@ class PowerShellComRunner:
             if sys.platform == "win32"
             else 0
         )
-        office_processes_before = _office_process_ids(application)
         process = subprocess.Popen(
             [
                 executable,
@@ -290,10 +297,7 @@ class PowerShellComRunner:
             stdout, stderr = process.communicate(timeout=timeout_seconds)
         except subprocess.TimeoutExpired as exc:
             _terminate_process_tree(process)
-            _terminate_new_office_processes(
-                application,
-                office_processes_before,
-            )
+            _terminate_office_automation_processes(application)
             try:
                 process.communicate(timeout=5)
             except subprocess.TimeoutExpired:

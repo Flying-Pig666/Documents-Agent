@@ -1,4 +1,7 @@
+# pyright: reportUnknownMemberType=false, reportUnknownVariableType=false, reportUnknownArgumentType=false
 from __future__ import annotations
+
+import json
 
 from backend.app.documents.tools import DOCUMENT_TOOL_SPECS
 
@@ -26,4 +29,28 @@ def test_be3_p0_tool_specs_are_exposed_for_registry_integration() -> None:
         assert "source_path" not in properties
         assert "workspace_root" not in properties
         assert "output_path" not in properties
+
+
+def test_nested_tool_plan_schemas_do_not_expose_filesystem_paths() -> None:
+    def collect_keys(value: object) -> set[str]:
+        if isinstance(value, dict):
+            keys = set(value)
+            for child in value.values():
+                keys.update(collect_keys(child))
+            return keys
+        if isinstance(value, list):
+            keys: set[str] = set()
+            for child in value:
+                keys.update(collect_keys(child))
+            return keys
+        return set()
+
+    for spec in DOCUMENT_TOOL_SPECS.values():
+        keys = collect_keys(spec.request_schema)
+        assert not {key for key in keys if key.endswith("_path")}
+
+    ppt_schema = json.dumps(
+        DOCUMENT_TOOL_SPECS["ppt.edit"].request_schema,
+    )
+    assert "image_artifact_id" in ppt_schema
 

@@ -1,7 +1,9 @@
+# pyright: reportUnknownMemberType=false, reportUnknownVariableType=false, reportUnknownArgumentType=false
 """Registry-facing specifications for BE3 document tools."""
 
 from __future__ import annotations
 
+import copy
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict
@@ -41,8 +43,51 @@ def _spec(
     return DocumentToolSpec(
         name=name,
         description=description,
-        request_schema=schema,
+        request_schema=_sanitize_tool_schema(schema),
     )
+
+
+def _sanitize_tool_schema(value: Any) -> Any:
+    """Remove filesystem coordinates from model-visible registry schemas."""
+    if isinstance(value, dict):
+        sanitized: dict[str, Any] = {}
+        original_properties = value.get("properties")
+        for key, child in value.items():
+            if key.endswith("_path") or key in {
+                "source_path",
+                "output_path",
+                "workspace_root",
+            }:
+                continue
+            if key == "required" and isinstance(child, list):
+                sanitized[key] = [
+                    item
+                    for item in child
+                    if isinstance(item, str)
+                    and not item.endswith("_path")
+                    and item not in {"source_path", "output_path", "workspace_root"}
+                ]
+            elif key == "properties" and isinstance(child, dict):
+                properties = {
+                    name: _sanitize_tool_schema(property_schema)
+                    for name, property_schema in child.items()
+                    if not name.endswith("_path")
+                }
+                if isinstance(original_properties, dict) and "image_path" in original_properties:
+                    properties["image_artifact_id"] = {
+                        "type": "string",
+                        "description": (
+                            "Artifact ID resolved by the server-side task workspace; "
+                            "never a filesystem path."
+                        ),
+                    }
+                sanitized[key] = properties
+            else:
+                sanitized[key] = _sanitize_tool_schema(child)
+        return sanitized
+    if isinstance(value, list):
+        return [_sanitize_tool_schema(item) for item in value]
+    return copy.deepcopy(value)
 
 
 _WORD_PLAN_SCHEMA = WordEditPlan.model_json_schema()

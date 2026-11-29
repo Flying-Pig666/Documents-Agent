@@ -311,3 +311,41 @@ def test_excel_recalculation_rejects_error_cached_values(
     assert error.value.code == "EXCEL_RECALC_UNVERIFIED"
     assert not output.exists()
 
+
+def test_excel_row_transforms_reject_cross_sheet_dependencies(
+    tmp_path: Path,
+) -> None:
+    source = tmp_path / "cross-sheet.xlsx"
+    output = tmp_path / "cross-sheet-output.xlsx"
+    workbook = openpyxl.Workbook()
+    data = workbook.active
+    assert data is not None
+    data.title = "Data"
+    data.append(["id", "amount"])
+    data.append([1, 10])
+    data.append([2, 20])
+    summary = workbook.create_sheet("Summary")
+    summary["A1"] = "=Data!B3"
+    workbook.save(source)
+    workbook.close()
+
+    with pytest.raises(ExcelTransformError) as error:
+        transform_excel_document(
+            source,
+            output,
+            workspace_root=tmp_path,
+            plan=ExcelTransformPlan(
+                operations=[
+                    ExcelOperation(
+                        operation="filter_rows",
+                        sheet="Data",
+                        column="amount",
+                        operator="ge",
+                        value=10,
+                    ),
+                ],
+            ),
+        )
+
+    assert error.value.code == "EXCEL_FORMULA_ROW_TRANSFORM_UNSAFE"
+

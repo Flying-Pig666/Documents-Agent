@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import math
 import os
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, Protocol, cast
@@ -52,6 +53,7 @@ _IMAGE_FORMATS = frozenset({"png", "jpeg", "jpg", "webp"})
 _TABLE_PAGE_SIZE = 100
 _BOOLEAN_VALUES = frozenset({"true", "false", "yes", "no", "是", "否"})
 _PAGE_PREVIEW_SCALE = 2.0
+_PREVIEW_CACHE_LOCK = threading.Lock()
 
 
 class OfficePreviewRenderer(Protocol):
@@ -378,43 +380,44 @@ class PreviewService:
         )
 
     def _office_pdf(self, resolved: _ResolvedArtifact) -> Path:
-        cache_path = self._page_cache_dir(resolved) / "rendered.pdf"
-        if cache_path.is_file():
+        with _PREVIEW_CACHE_LOCK:
+            cache_path = self._page_cache_dir(resolved) / "rendered.pdf"
+            if cache_path.is_file():
+                try:
+                    with pymupdf.open(cache_path) as document:
+                        if len(document) > 0:
+                            return cache_path
+                except Exception:
+                    pass
+                cache_path.unlink(missing_ok=True)
+            cache_path.parent.mkdir(parents=True, exist_ok=True)
             try:
-                with pymupdf.open(cache_path) as document:
-                    if len(document) > 0:
-                        return cache_path
-            except Exception:
-                pass
-            cache_path.unlink()
-        cache_path.parent.mkdir(parents=True, exist_ok=True)
-        try:
-            if resolved.artifact_format == "docx":
-                self._office_gate.render_word_to_pdf(
-                    resolved.path,
-                    cache_path,
-                    self._settings.data_dir,
+                if resolved.artifact_format == "docx":
+                    self._office_gate.render_word_to_pdf(
+                        resolved.path,
+                        cache_path,
+                        self._settings.data_dir,
+                    )
+                elif resolved.artifact_format == "pptx":
+                    self._office_gate.render_powerpoint_to_pdf(
+                        resolved.path,
+                        cache_path,
+                        self._settings.data_dir,
+                    )
+                else:
+                    raise PreviewUnsupportedError(resolved.artifact_format)
+            except OfficeComError as exc:
+                raise PreviewContentError(
+                    ErrorCode.TOOL_FAILED,
+                    "Office 页面预览不可用",
+                    details={"reason": exc.code},
+                ) from exc
+            if not cache_path.is_file():
+                raise PreviewContentError(
+                    ErrorCode.TOOL_FAILED,
+                    "Office 页面预览未生成",
                 )
-            elif resolved.artifact_format == "pptx":
-                self._office_gate.render_powerpoint_to_pdf(
-                    resolved.path,
-                    cache_path,
-                    self._settings.data_dir,
-                )
-            else:
-                raise PreviewUnsupportedError(resolved.artifact_format)
-        except OfficeComError as exc:
-            raise PreviewContentError(
-                ErrorCode.TOOL_FAILED,
-                "Office 页面预览不可用",
-                details={"reason": exc.code},
-            ) from exc
-        if not cache_path.is_file():
-            raise PreviewContentError(
-                ErrorCode.TOOL_FAILED,
-                "Office 页面预览未生成",
-            )
-        return cache_path
+            return cache_path
 
     def _pages_manifest(
         self,
@@ -471,32 +474,33 @@ class PreviewService:
         if page < 1:
             raise PreviewPageNotFoundError(str(page))
         cache_path = self._page_cache_dir(resolved) / "pages" / f"{page}.png"
-        if not cache_path.is_file():
-            try:
-                with pymupdf.open(pdf_path) as document:
-                    if page > len(document):
-                        raise PreviewPageNotFoundError(str(page))
-                    pixmap = document.load_page(page - 1).get_pixmap(
-                        matrix=pymupdf.Matrix(
-                            _PAGE_PREVIEW_SCALE,
-                            _PAGE_PREVIEW_SCALE,
-                        ),
-                        alpha=False,
-                    )
-                    content = pixmap.tobytes("png")
-            except PreviewPageNotFoundError:
-                raise
-            except Exception as exc:
-                raise PreviewContentError(
-                    ErrorCode.MALFORMED_FILE,
-                    "PDF 页面无法渲染",
-                ) from exc
-            cache_path.parent.mkdir(parents=True, exist_ok=True)
-            temporary = cache_path.with_suffix(
-                f".{uuid4().hex}.partial.png",
-            )
-            temporary.write_bytes(content)
-            os.replace(temporary, cache_path)
+        with _PREVIEW_CACHE_LOCK:
+            if not cache_path.is_file():
+                try:
+                    with pymupdf.open(pdf_path) as document:
+                        if page > len(document):
+                            raise PreviewPageNotFoundError(str(page))
+                        pixmap = document.load_page(page - 1).get_pixmap(
+                            matrix=pymupdf.Matrix(
+                                _PAGE_PREVIEW_SCALE,
+                                _PAGE_PREVIEW_SCALE,
+                            ),
+                            alpha=False,
+                        )
+                        content = pixmap.tobytes("png")
+                except PreviewPageNotFoundError:
+                    raise
+                except Exception as exc:
+                    raise PreviewContentError(
+                        ErrorCode.MALFORMED_FILE,
+                        "PDF 页面无法渲染",
+                    ) from exc
+                cache_path.parent.mkdir(parents=True, exist_ok=True)
+                temporary = cache_path.with_suffix(
+                    f".{uuid4().hex}.partial.png",
+                )
+                temporary.write_bytes(content)
+                os.replace(temporary, cache_path)
         return PreviewPageContent(
             content=cache_path.read_bytes(),
             media_type="image/png",

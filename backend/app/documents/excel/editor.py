@@ -155,17 +155,26 @@ def _required_column(headers: dict[str, int], name: str) -> int:
 
 
 def _reject_formula_rows(operation: ExcelOperation, worksheet: Worksheet) -> None:
-    for row in worksheet.iter_rows(
-        min_row=2,
-        max_row=worksheet.max_row,
-        min_col=1,
-        max_col=worksheet.max_column,
-    ):
-        if any(cell.data_type == "f" for cell in row):
-            raise ExcelTransformError(
-                "EXCEL_FORMULA_ROW_TRANSFORM_UNSAFE",
-                f"{operation.operation} cannot safely move formula rows",
-            )
+    workbook = worksheet.parent
+    has_formulas = any(
+        cell.data_type == "f"
+        for candidate in workbook.worksheets
+        for row in candidate.iter_rows()
+        for cell in row
+    )
+    has_charts = any(
+        bool(getattr(candidate, "_charts", []))
+        for candidate in workbook.worksheets
+    )
+    has_defined_names = bool(workbook.defined_names)
+    if has_formulas or has_charts or has_defined_names:
+        raise ExcelTransformError(
+            "EXCEL_FORMULA_ROW_TRANSFORM_UNSAFE",
+            (
+                f"{operation.operation} cannot safely move rows while the workbook "
+                "contains formulas, charts, or defined names"
+            ),
+        )
 
 
 def _clean_whitespace(worksheet: Worksheet) -> None:

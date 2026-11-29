@@ -1,5 +1,7 @@
+# pyright: reportPrivateUsage=false
 from __future__ import annotations
 
+import subprocess
 import sys
 import threading
 import time
@@ -13,6 +15,7 @@ from backend.app.infrastructure.office.gate import (
     OfficeComTimeoutError,
     OfficeUnavailableError,
 )
+from backend.app.infrastructure.office.status import detect_office_status
 
 
 class RecordingRunner:
@@ -196,4 +199,71 @@ def test_powershell_runner_kills_real_timed_out_process(
         )
 
     assert time.monotonic() - started < 10
+
+
+def test_office_process_snapshot_only_tracks_automation_instances(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    commands: list[list[str]] = []
+
+    def fake_run(
+        command: list[str],
+        **_: object,
+    ) -> subprocess.CompletedProcess[str]:
+        commands.append(command)
+        return subprocess.CompletedProcess(
+            command,
+            0,
+            stdout="123\n456\n",
+            stderr="",
+        )
+
+    monkeypatch.setattr(gate_module.sys, "platform", "win32")
+    monkeypatch.setattr(gate_module.subprocess, "run", fake_run)
+
+    assert gate_module._office_process_ids("excel") == {123, 456}
+    script = commands[0][-1]
+    assert "Win32_Process" in script
+    assert "/automation" in script
+    assert "-Embedding" in script
+    assert "EXCEL.EXE" in script
+
+
+@pytest.mark.skipif(
+    sys.platform != "win32"
+    or detect_office_status().status != "available",
+    reason="requires Windows with Microsoft Excel",
+)
+def test_real_hung_excel_automation_is_terminated_on_timeout(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        gate_module,
+        "_POWERSHELL_SCRIPT",
+        (
+            "$app = New-Object -ComObject Excel.Application; "
+            "$app.Visible = $false; "
+            "Start-Sleep -Seconds 30"
+        ),
+    )
+    source = tmp_path / "source.xlsx"
+    source.write_bytes(b"source")
+    runner = gate_module.PowerShellComRunner()
+
+    try:
+        with pytest.raises(OfficeComTimeoutError):
+            runner.run(
+                "excel",
+                source,
+                tmp_path / "output.pdf",
+                "pdf",
+                2,
+            )
+        deadline = time.monotonic() + 5
+        while gate_module._office_process_ids("excel") and time.monotonic() < deadline:
+            time.sleep(0.1)
+        assert gate_module._office_process_ids("excel") == set()
+    finally:
+        gate_module._terminate_office_automation_processes("excel")
 
