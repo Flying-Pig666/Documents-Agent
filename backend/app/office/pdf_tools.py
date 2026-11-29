@@ -13,7 +13,8 @@ from typing import Any
 import pymupdf
 from pydantic import BaseModel, Field
 
-from backend.app.office.common import (
+from ..infrastructure.paths import PathForbiddenError, ensure_within
+from .common import (
     CODE_FILE_NOT_FOUND,
     CODE_INVALID_ARGUMENT,
     CODE_PROCESSING_ERROR,
@@ -57,6 +58,10 @@ class PdfRenderPageParams(BaseModel):
     output_path: str = Field(
         ...,
         description="渲染图片输出路径（PNG）。必须与源文件不同。",
+    )
+    staging_root: str = Field(
+        ...,
+        description="允许读写 staging 根目录；源路径和输出路径都必须位于其中。",
     )
     scale: float = Field(
         default=2.0,
@@ -119,7 +124,7 @@ def pdf_extract_text(
             page = doc.load_page(idx)
             # sort=True 会按坐标自动进行阅读顺序排序
             text_dict = page.get_text("dict", sort=True)
-            
+
             blocks_data = []
             for block in text_dict.get("blocks", []):
                 if block.get("type") == 0:  # 纯文本块
@@ -127,25 +132,21 @@ def pdf_extract_text(
                         for span in line.get("spans", []):
                             text = span.get("text", "").strip()
                             if text:
-                                blocks_data.append({
-                                    "text": text,
-                                    "bbox": [round(x, 2) for x in span.get("bbox", [])]
-                                })
-            
-            pages.append({
-                "page_index": idx,
-                "blocks": blocks_data
-            })
+                                blocks_data.append(
+                                    {
+                                        "text": text,
+                                        "bbox": [round(x, 2) for x in span.get("bbox", [])],
+                                    }
+                                )
+
+            pages.append({"page_index": idx, "blocks": blocks_data})
 
         # 2. 提取后的哈希
         hash_after = _calculate_sha256(path)
         doc.close()
 
         if hash_before != hash_after:
-            return fail(
-                CODE_PROCESSING_ERROR,
-                "原 PDF 文件哈希发生变化，可能存在意外修改！"
-            )
+            return fail(CODE_PROCESSING_ERROR, "原 PDF 文件哈希发生变化，可能存在意外修改！")
 
         return make_result(
             data={
@@ -162,42 +163,51 @@ def pdf_render_page(
     pdf_path: str,
     page_index: int,
     output_path: str,
+    staging_root: str,
     scale: float = 2.0,
 ) -> dict[str, Any]:
     """将 PDF 指定页渲染为 PNG，源文件只读。"""
     src = Path(pdf_path)
     dst = Path(output_path)
+    root = Path(staging_root)
 
     if not src.exists():
         return fail(CODE_FILE_NOT_FOUND, f"PDF 文件不存在: {pdf_path}")
     if src.suffix.lower() != ".pdf":
         return fail(CODE_UNSUPPORTED_FORMAT, f"不是 PDF 文件: {pdf_path}")
-    if src.resolve() == dst.resolve():
+    if scale <= 0 or scale > 10:
+        return fail(CODE_INVALID_ARGUMENT, "scale 必须在 (0, 10] 范围内")
+    if not dst.is_absolute():
+        dst = root / dst
+    try:
+        src = ensure_within(root, src)
+        dst = ensure_within(root, dst)
+    except PathForbiddenError:
+        return fail(CODE_INVALID_ARGUMENT, "源文件和输出文件必须位于 staging 根目录")
+    if src == dst:
         return fail(CODE_INVALID_ARGUMENT, "输出路径不能与源文件相同")
     if dst.suffix.lower() != ".png":
         return fail(CODE_INVALID_ARGUMENT, "输出路径必须为 .png")
+    if dst.exists():
+        return fail(CODE_INVALID_ARGUMENT, "输出路径已存在，拒绝覆盖")
 
     try:
         hash_before = _calculate_sha256(src)
-        doc = pymupdf.open(str(src))
-        
-        if page_index < 0 or page_index >= len(doc):
-            doc.close()
-            return fail(
-                CODE_INVALID_ARGUMENT,
-                f"page_index 越界；总页数={len(doc)}，收到={page_index}",
-            )
+        with pymupdf.open(str(src)) as doc:
+            if page_index < 0 or page_index >= len(doc):
+                return fail(
+                    CODE_INVALID_ARGUMENT,
+                    f"page_index 越界；总页数={len(doc)}，收到={page_index}",
+                )
 
-        page = doc.load_page(page_index)
-        # 使用 Matrix 进行缩放渲染
-        matrix = pymupdf.Matrix(scale, scale)
-        pix = page.get_pixmap(matrix=matrix, alpha=False)
-        
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        pix.save(str(dst))
-        
+            page = doc.load_page(page_index)
+            matrix = pymupdf.Matrix(scale, scale)
+            pix = page.get_pixmap(matrix=matrix, alpha=False)
+
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            pix.save(str(dst))
+
         hash_after = _calculate_sha256(src)
-        doc.close()
 
         if hash_before != hash_after:
             return fail(CODE_PROCESSING_ERROR, "原 PDF 文件哈希发生变化！")
@@ -207,6 +217,7 @@ def pdf_render_page(
                 "output_path": str(dst),
                 "page_index": page_index,
                 "scale": scale,
+                "file_hash": hash_before,
                 "size_bytes": dst.stat().st_size,
             }
         )

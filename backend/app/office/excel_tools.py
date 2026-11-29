@@ -7,7 +7,6 @@
 from __future__ import annotations
 
 import hashlib
-import shutil
 from pathlib import Path
 from typing import Any
 
@@ -15,7 +14,7 @@ import openpyxl
 from openpyxl.utils import get_column_letter
 from pydantic import BaseModel, Field
 
-from backend.app.office.common import (
+from .common import (
     CODE_FILE_NOT_FOUND,
     CODE_INVALID_ARGUMENT,
     CODE_PROCESSING_ERROR,
@@ -39,29 +38,56 @@ def _calculate_sha256(file_path: Path) -> str:
 
 class ExcelReadSummaryParams(BaseModel):
     """Excel 工作簿摘要读取参数。"""
+
     xlsx_path: str = Field(..., description="staging 中 .xlsx 文件的路径字符串")
-
-
-class ExcelWriteCellParams(BaseModel):
-    """向 Excel 新副本写入单元格的参数。"""
-    xlsx_path: str = Field(..., description="源 .xlsx 路径字符串（只读）")
-    output_path: str = Field(..., description="新 .xlsx 输出路径，不能与源文件相同")
-    sheet_name: str = Field(..., min_length=1, description="工作表名称")
-    cell: str = Field(..., description="单元格坐标，如 A1、B3")
-    value: Any = Field(..., description="要写入的值")
 
 
 EXCEL_READ_SUMMARY_META = ToolMeta(
     name="excel_read_summary",
-    description="读取 Excel 工作簿的 sheet 名称、维度、图表信息和文件哈希，限制最大行数。",
+    description="读取 Excel 工作簿的 sheet、维度、公式单元格、图表关系和文件哈希，限制最大行数。",
     parameters_schema=ExcelReadSummaryParams.model_json_schema(),
 )
 
-EXCEL_WRITE_CELL_META = ToolMeta(
-    name="excel_write_cell",
-    description="复制源 .xlsx 到新路径，并在新副本的指定单元格写入值；源文件不变。",
-    parameters_schema=ExcelWriteCellParams.model_json_schema(),
-)
+
+def _chart_title_text(chart: Any) -> str | None:
+    title = getattr(chart, "title", None)
+    if title is None:
+        return None
+    if isinstance(title, str):
+        return title or None
+    rich = getattr(getattr(title, "tx", None), "rich", None)
+    paragraphs = getattr(rich, "p", None) or []
+    text = "".join(
+        run.t or "" for paragraph in paragraphs for run in (getattr(paragraph, "r", None) or [])
+    )
+    return text or None
+
+
+def _reference_formula(reference: Any) -> str | None:
+    if reference is None:
+        return None
+    return getattr(reference, "f", None)
+
+
+def _series_summary(series: Any) -> dict[str, str | None]:
+    label = getattr(series, "tx", None)
+    category = getattr(series, "cat", None)
+    value = getattr(series, "val", None)
+    return {
+        "name_ref": _reference_formula(getattr(label, "strRef", None)),
+        "category_ref": _reference_formula(
+            getattr(category, "numRef", None) or getattr(category, "strRef", None),
+        ),
+        "value_ref": _reference_formula(getattr(value, "numRef", None)),
+    }
+
+
+def _chart_summary(chart: Any) -> dict[str, Any]:
+    return {
+        "chart_type": type(chart).__name__,
+        "title": _chart_title_text(chart),
+        "series": [_series_summary(series) for series in getattr(chart, "series", [])],
+    }
 
 
 def excel_read_summary(xlsx_path: str) -> dict[str, Any]:
@@ -72,44 +98,61 @@ def excel_read_summary(xlsx_path: str) -> dict[str, Any]:
     if path.suffix.lower() != ".xlsx":
         return fail(CODE_UNSUPPORTED_FORMAT, f"不是 .xlsx 文件: {xlsx_path}")
 
-    wb: openpyxl.Workbook | None = None
+    workbook: openpyxl.Workbook | None = None
+    cached_workbook: openpyxl.Workbook | None = None
     try:
         hash_before = _calculate_sha256(path)
-        
-        # 使用 data_only=True 读取公式缓存值
-        wb = openpyxl.load_workbook(str(path), read_only=True, data_only=True)
-        
-        sheets_info: list[dict[str, Any]] = []
+        dimensions_workbook = openpyxl.load_workbook(
+            str(path),
+            read_only=True,
+            data_only=False,
+        )
+        dimensions: dict[str, tuple[int, int]] = {}
         total_rows = 0
+        try:
+            for ws in dimensions_workbook.worksheets:
+                max_r = ws.max_row or 0
+                max_c = ws.max_column or 0
+                total_rows += max_r
+                if total_rows > MAX_ROWS_LIMIT:
+                    return fail(
+                        CODE_INVALID_ARGUMENT,
+                        f"总行数超过限制 {MAX_ROWS_LIMIT}",
+                    )
+                dimensions[ws.title] = (max_r, max_c)
+        finally:
+            dimensions_workbook.close()
 
-        for ws in wb.worksheets:
-            # 兼容 read_only 模式下 max_row 或 max_column 返回 None 的坑
-            max_r = ws.max_row or 0
-            max_c = ws.max_column or 0
-            
-            total_rows += max_r
-            if total_rows > MAX_ROWS_LIMIT:
-                return fail(CODE_INVALID_ARGUMENT, f"总行数超过限制 {MAX_ROWS_LIMIT}")
-
-            # 手动拼接 dimensions，避免直接读取 ws.dimensions 报错
-            # 修复 CI 报错的 SIM108：将 if-else 改为三元表达式
+        workbook = openpyxl.load_workbook(str(path), data_only=False)
+        cached_workbook = openpyxl.load_workbook(str(path), data_only=True)
+        sheets_info: list[dict[str, Any]] = []
+        for ws in workbook.worksheets:
+            max_r, max_c = dimensions.get(ws.title, (0, 0))
             dims = f"A1:{get_column_letter(max_c)}{max_r}" if max_r > 0 and max_c > 0 else "A1:A1"
-            
-            # 提取图表信息
-            chart_count = len(getattr(ws, "_charts", []))
-            
-            sheets_info.append({
-                "name": ws.title,
-                "dimensions": dims,
-                "max_row": max_r,
-                "max_column": max_c,
-                "chart_count": chart_count,
-            })
+            charts = [_chart_summary(chart) for chart in getattr(ws, "_charts", [])]
+            cached_ws = cached_workbook[ws.title]
+            formula_cells = [
+                {
+                    "cell": cell.coordinate,
+                    "formula": cell.value,
+                    "cached_value": cached_ws[cell.coordinate].value,
+                }
+                for row in ws.iter_rows()
+                for cell in row
+                if cell.data_type == "f"
+            ]
+            sheets_info.append(
+                {
+                    "name": ws.title,
+                    "dimensions": dims,
+                    "max_row": max_r,
+                    "max_column": max_c,
+                    "chart_count": len(charts),
+                    "charts": charts,
+                    "formula_cells": formula_cells,
+                },
+            )
 
-        # 提前关闭文件释放句柄
-        wb.close()
-        wb = None 
-        
         hash_after = _calculate_sha256(path)
 
         if hash_before != hash_after:
@@ -125,67 +168,7 @@ def excel_read_summary(xlsx_path: str) -> dict[str, Any]:
     except Exception as exc:  # noqa: BLE001
         return fail(CODE_PROCESSING_ERROR, f"Excel 读取失败: {exc}")
     finally:
-        if wb is not None:
-            wb.close()
-
-
-def excel_write_cell(
-    xlsx_path: str,
-    output_path: str,
-    sheet_name: str,
-    cell: str,
-    value: Any,
-) -> dict[str, Any]:
-    """复制源文件后在新副本写入单元格，并校验源文件不变。"""
-    src = Path(xlsx_path)
-    dst = Path(output_path)
-
-    if not src.exists():
-        return fail(CODE_FILE_NOT_FOUND, f"源 Excel 不存在: {xlsx_path}")
-    if src.suffix.lower() != ".xlsx":
-        return fail(CODE_UNSUPPORTED_FORMAT, f"源不是 .xlsx: {xlsx_path}")
-    if dst.suffix.lower() != ".xlsx":
-        return fail(CODE_INVALID_ARGUMENT, "输出路径必须为 .xlsx")
-    if src.resolve() == dst.resolve():
-        return fail(CODE_INVALID_ARGUMENT, "输出路径不能与源文件相同")
-
-    wb: openpyxl.Workbook | None = None
-    try:
-        hash_before = _calculate_sha256(src)
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(src, dst)
-
-        wb = openpyxl.load_workbook(str(dst))
-        if sheet_name not in wb.sheetnames:
-            wb.close()
-            wb = None
-            return fail(
-                CODE_INVALID_ARGUMENT,
-                f"sheet 不存在: {sheet_name}；可用: {wb.sheetnames if wb else []}",
-            )
-
-        ws = wb[sheet_name]
-        ws[cell] = value
-        wb.save(str(dst))
-        
-        wb.close()
-        wb = None
-        
-        hash_after = _calculate_sha256(src)
-
-        if hash_before != hash_after:
-            return fail(CODE_PROCESSING_ERROR, "原 Excel 文件在处理中被修改！")
-
-        return make_result(
-            data={
-                "output_path": str(dst),
-                "sheet_name": sheet_name,
-                "cell": cell,
-                "size_bytes": dst.stat().st_size,
-            }
-        )
-    except Exception as exc:  # noqa: BLE001
-        return fail(CODE_PROCESSING_ERROR, f"Excel 写入失败: {exc}")
-    finally:
-        if wb is not None:
-            wb.close()
+        if workbook is not None:
+            workbook.close()
+        if cached_workbook is not None:
+            cached_workbook.close()

@@ -8,6 +8,8 @@ node_modules/
 frontend/dist/
 data/*
 !data/.gitkeep
+!data/fixture/
+!data/fixture/**
 *.db
 *.db-wal
 *.db-shm

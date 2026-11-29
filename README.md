@@ -41,6 +41,7 @@ backend/
     application/         应用服务与用例编排
     infrastructure/
       db/                SQLAlchemy、Alembic 连接与模型
+      model_gateway/     模型协议、假模型、故障注入和 OpenAI 兼容适配
       office/            Office 依赖探测和后续 COM 适配
       uploads/           上传暂存与静默校验
     worker/              后台 Worker，后续阶段实现
@@ -63,14 +64,23 @@ docs/                    设计规格与实施记录
 | `DOC_AGENT_API_HOST` | `127.0.0.1` | API 监听地址 |
 | `DOC_AGENT_API_PORT` | `8000` | API 监听端口 |
 | `LOG_LEVEL` | `INFO` | `DEBUG`、`INFO`、`WARNING`、`ERROR` 或 `CRITICAL` |
+| `MODEL_BASE_URL` | 空 | OpenAI 兼容接口地址，例如 `https://example.com/v1`；外部地址必须使用 HTTPS，明文 HTTP 仅允许本机回环地址 |
+| `MODEL_API_KEY` | 空 | 模型密钥，只从环境变量读取，不写入源码或日志 |
+| `MODEL_TEXT_NAME` | 空 | 文本模型名称 |
+| `MODEL_VISION_NAME` | `MODEL_TEXT_NAME` | 视觉模型名称，未配置时与文本模型相同 |
 | `MODEL_REQUEST_TIMEOUT_SECONDS` | `60` | 外部模型请求超时 |
 | `DOC_AGENT_MAX_MODEL_CALLS_PER_JOB` | `12` | 单 Job 模型调用上限 |
 | `DOC_AGENT_MAX_TOOL_CALLS_PER_JOB` | `30` | 单 Job 工具调用上限 |
 | `DOC_AGENT_TASK_TIMEOUT_SECONDS` | `900` | 单任务硬超时 |
 | `OFFICE_RENDER_TIMEOUT_SECONDS` | `120` | Office 渲染超时 |
 | `UPLOAD_STAGING_TTL_HOURS` | `24` | 未消费上传的暂存有效期 |
+| `SSE_HEARTBEAT_SECONDS` | `15` | SSE 连接心跳间隔 |
 
 模型地址、模型名称和 API Key 在接入真实模型适配器时通过本机环境或受限配置提供。任何密钥都不得写入源码、数据库、事件、前端响应或普通日志。
+
+本地测试使用 `FakeModelGateway`，可在无网络条件下执行意图理解、DAG 规划和视觉观察；支持静态响应、按调用顺序排队响应，以及按输入哈希键控的响应。`FaultInjectingModelGateway` 可针对单个操作或全部操作注入超时、429、Schema 错误等故障，可指定次数、重试性和错误详情；`FixedClock` 与集成测试 Worker 驱动保证调用顺序和时间戳可重复。
+
+`OpenAICompatGateway` 是真实的 OpenAI 兼容 Provider 适配器，实现结构化 JSON Schema 输出校验、429 和 5xx 网络错误的受预算重试、稳定错误码、用量统计与密钥脱敏。业务层只依赖 `ModelGateway` 协议，不直接依赖供应商 SDK。HTTP 传输通过 `ProviderTransport` 注入，集成测试使用桩传输，不需要真实网络或密钥。
 
 ## 安装与初始化
 
@@ -116,6 +126,19 @@ pnpm --dir frontend dev
 - `GET /api/v1/tasks`
 - `GET /api/v1/tasks/{task_id}`
 - `POST /api/v1/tasks/{task_id}/turns`
+- `GET /api/v1/tasks/{task_id}/events`
+
+任务事件流使用 SSE，支持 `after_event_id` 或 `Last-Event-ID` 续传。事件先持久化到 `execution_events`，再进行回放和实时广播；心跳不会写入数据库。
+
+结果交付接口：
+
+- `GET /api/v1/artifacts/{artifact_id}/download`
+- `GET /api/v1/result-groups/{result_group_id}/download`
+- `GET /api/v1/tasks/{task_id}/archive`
+- `DELETE /api/v1/tasks/{task_id}`
+- `DELETE /api/v1/tasks`
+
+单文件下载会校验文件大小和 SHA-256，并返回强 ETag。结果组和任务归档包含 `manifest.json`。
 
 当前支持的输入格式为 DOCX、XLSX、PPTX、PDF、CSV、MD、TXT、PNG、JPEG 和 WebP。单文件上限为 50 MB，MD/TXT 上限为 2 MB；宏文件和旧版 Office 格式会被拒绝。
 
@@ -138,17 +161,23 @@ data/
 合并前至少运行：
 
 ```powershell
-uv run ruff check .
-uv run pyright backend app
-uv run pytest backend/tests
-uv run alembic check
-pnpm --dir frontend typecheck
-pnpm --dir frontend build
-uv run python -m scripts.contracts.export_openapi
-git diff --exit-code -- backend/openapi.json
+.\scripts\quality.ps1
 ```
 
-接口契约以 FastAPI/Pydantic 为唯一来源。修改 DTO、错误码、事件或路由后，必须重新导出 `backend/openapi.json`。
+CI 在每次推送和 Pull Request 上并行执行 Python、前端和契约检查。`master` 分支保护应将 `CI / backend`、`CI / frontend` 和 `CI / contracts` 设置为必需状态检查。
+
+接口契约以 FastAPI/Pydantic 为唯一来源。修改 DTO、错误码、事件或路由后，必须执行：
+
+```powershell
+uv run python -m scripts.contracts.generate_frontend_contracts
+```
+
+该命令重新导出 `backend/openapi.json`，生成 `frontend/src/lib/api/schema.d.ts` 和 SSE 判别联合 `frontend/src/lib/api/events.generated.ts`。提交前用 `--check` 验证生成文件没有漂移。契约差异也可由不依赖前端工具链的纯 Python 测试检查：
+
+```powershell
+uv run pytest backend/tests/integration/test_contract_drift.py
+uv run pytest backend/tests/integration -q
+```
 
 ## 开发规范
 
@@ -201,6 +230,7 @@ docs/project-readme
 - 分支名不包含角色编号或个人姓名。
 - 从最新 `master` 创建分支。
 - 每个任务保持独立、可测试的提交，提交信息使用 `type: summary`。
+- 每次任务状态变化、任务完成或 PR 合并后，必须同步更新 `docs/task-tracking.md` 的状态、统计和直接后继可用性。
 - 推送分支后创建面向 `master` 的 Pull Request。
 - PR 通过评审和检查后再合并，合并后同步 `master`，再从最新 `master` 创建下一分支。
 
@@ -214,7 +244,7 @@ docs: document local environment and Git workflow
 
 ## 当前已知边界
 
-- Worker、Agent DAG、文档工具和格式转换尚未实现。
+- Worker、Agent DAG、文档工具和格式转换尚未实现；Provider 适配器已完成但尚未接入 Worker 主链路。
 - 前端目前是最小 Vite 基础，不是完整三栏工作台。
 - Office 状态探测不代表所有渲染操作已经可用。
 - PDF 仅作为只读输入或后续注册转换结果，不支持编辑。
