@@ -51,9 +51,7 @@ def test_word_snapshot_locates_body_objects_and_preserves_source(
     assert snapshot.metadata["table_count"] == 1
     assert path.read_bytes() == original
 
-    body_texts = [
-        block.text for block in snapshot.blocks if block.locator.get("part") == "body"
-    ]
+    body_texts = [block.text for block in snapshot.blocks if block.locator.get("part") == "body"]
     assert body_texts[:4] == [
         "Contents entry",
         "Chapter One",
@@ -78,14 +76,9 @@ def test_word_snapshot_locates_body_objects_and_preserves_source(
         "part": "body",
         "table_index": 0,
     }
-    assert "Header title" in [
-        block.text for block in snapshot.blocks if block.kind == "header"
-    ]
-    assert "Footer page" in [
-        block.text for block in snapshot.blocks if block.kind == "footer"
-    ]
+    assert "Header title" in [block.text for block in snapshot.blocks if block.kind == "header"]
+    assert "Footer page" in [block.text for block in snapshot.blocks if block.kind == "footer"]
     assert "DOCX_UNSUPPORTED_OBJECT" in snapshot.warnings
 
     reparsed = read_word_snapshot(path)
     assert reparsed == snapshot
-

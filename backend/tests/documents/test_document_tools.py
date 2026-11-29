@@ -53,4 +53,3 @@ def test_nested_tool_plan_schemas_do_not_expose_filesystem_paths() -> None:
         DOCUMENT_TOOL_SPECS["ppt.edit"].request_schema,
     )
     assert "image_artifact_id" in ppt_schema
-

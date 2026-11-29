@@ -230,8 +230,7 @@ def test_office_process_snapshot_only_tracks_automation_instances(
 
 
 @pytest.mark.skipif(
-    sys.platform != "win32"
-    or detect_office_status().status != "available",
+    sys.platform != "win32" or detect_office_status().status != "available",
     reason="requires Windows with Microsoft Excel",
 )
 def test_real_hung_excel_automation_is_terminated_on_timeout(
@@ -266,4 +265,3 @@ def test_real_hung_excel_automation_is_terminated_on_timeout(
         assert gate_module._office_process_ids("excel") == set()
     finally:
         gate_module._terminate_office_automation_processes("excel")
-

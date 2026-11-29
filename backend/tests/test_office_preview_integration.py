@@ -280,4 +280,3 @@ def test_corrupt_office_render_cache_is_rebuilt(tmp_path: Path) -> None:
     assert second.status_code == 200
     assert second.json()["page_count"] == 2
     assert gate.calls == ["word", "word"]
-

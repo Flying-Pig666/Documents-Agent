@@ -40,9 +40,7 @@ def test_ppt_edit_changes_text_geometry_picture_notes_order_and_theme(
     Image.new("RGB", (120, 80), "blue").save(image_path)
     source_hash = hashlib.sha256(source.read_bytes()).hexdigest()
     snapshot = read_powerpoint_snapshot(source)
-    first_marker = next(
-        block for block in snapshot.blocks if block.text == "Slide A"
-    )
+    first_marker = next(block for block in snapshot.blocks if block.text == "Slide A")
     marker_shape_id = int(first_marker.locator["shape_id"])
 
     result = edit_powerpoint_document(
@@ -127,8 +125,7 @@ def test_ppt_edit_changes_text_geometry_picture_notes_order_and_theme(
     marker = next(
         shape
         for shape in updated.slides[1].shapes
-        if getattr(shape, "has_text_frame", False)
-        and shape.text_frame.text == "Updated A"
+        if getattr(shape, "has_text_frame", False) and shape.text_frame.text == "Updated A"
     )
     assert marker.left == 500000
     assert marker.top == 600000
@@ -163,7 +160,7 @@ def test_ppt_edit_preserves_complex_objects_and_returns_warnings(
     slide.element.append(parse_xml(f"<p:timing {nsdecls('p')}></p:timing>"))
     slide.element.append(
         parse_xml(
-            '<dgm:relIds '
+            "<dgm:relIds "
             'xmlns:dgm="http://schemas.openxmlformats.org/drawingml/2006/diagram" '
             'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" '
             'r:dm="rId1" r:lo="rId2" r:qs="rId3" r:cs="rId4"/>',
@@ -194,4 +191,3 @@ def test_ppt_edit_preserves_complex_objects_and_returns_warnings(
     updated = Presentation(output)
     assert "<p:timing" in updated.slides[0].element.xml
     assert "dgm:" in updated.slides[0].element.xml
-

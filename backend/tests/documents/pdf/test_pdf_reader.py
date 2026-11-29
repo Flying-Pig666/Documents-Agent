@@ -35,16 +35,12 @@ def test_pdf_snapshot_orders_blocks_with_page_coordinates_and_stable_hash(
     assert snapshot.metadata["total_pages"] == 2
     assert path.read_bytes() == original
 
-    first_page = [
-        block for block in snapshot.blocks if block.locator["page_number"] == 1
-    ]
+    first_page = [block for block in snapshot.blocks if block.locator["page_number"] == 1]
     assert [block.text for block in first_page] == ["First line", "Second line"]
     assert [block.locator["reading_order"] for block in first_page] == [0, 1]
     assert all(len(block.locator["bbox"]) == 4 for block in first_page)
 
-    second_page = [
-        block for block in snapshot.blocks if block.locator["page_number"] == 2
-    ]
+    second_page = [block for block in snapshot.blocks if block.locator["page_number"] == 2]
     assert [block.text for block in second_page] == ["Page two"]
 
 
@@ -60,4 +56,3 @@ def test_pdf_reader_rejects_documents_above_page_limit(tmp_path: Path) -> None:
         read_pdf_snapshot(path)
 
     assert error.value.code == "PDF_PAGE_LIMIT"
-

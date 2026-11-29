@@ -26,7 +26,7 @@ def _make_presentation(path: Path) -> None:
     first.element.append(parse_xml(f"<p:timing {nsdecls('p')}></p:timing>"))
     first.element.append(
         parse_xml(
-            '<dgm:relIds '
+            "<dgm:relIds "
             'xmlns:dgm="http://schemas.openxmlformats.org/drawingml/2006/diagram" '
             'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" '
             'r:dm="rId1" r:lo="rId2" r:qs="rId3" r:cs="rId4"/>',
@@ -58,9 +58,7 @@ def test_ppt_snapshot_locates_slides_shapes_tables_notes_and_warnings(
     assert "Speaker note" in slide_blocks[0].text
 
     text_shape = next(
-        block
-        for block in snapshot.blocks
-        if block.kind == "shape" and block.text == "First phase"
+        block for block in snapshot.blocks if block.kind == "shape" and block.text == "First phase"
     )
     assert text_shape.locator["slide_index"] == 0
     assert text_shape.locator["slide_number"] == 1
@@ -75,4 +73,3 @@ def test_ppt_snapshot_locates_slides_shapes_tables_notes_and_warnings(
     assert "PPTX_ANIMATION_UNVERIFIED" in snapshot.warnings
     assert "PPTX_SMARTART_UNVERIFIED" in snapshot.warnings
     assert read_powerpoint_snapshot(path) == snapshot
-

@@ -424,4 +424,3 @@ def test_excel_row_transforms_reject_sheet_local_defined_names(
         )
 
     assert error.value.code == "EXCEL_FORMULA_ROW_TRANSFORM_UNSAFE"
-

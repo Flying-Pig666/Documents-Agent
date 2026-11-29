@@ -185,4 +185,3 @@ def test_word_format_refreshes_fields_and_toc_through_injected_com_gate(
     assert len(calls) == 1
     assert calls[0][1] == output
     assert output.is_file()
-

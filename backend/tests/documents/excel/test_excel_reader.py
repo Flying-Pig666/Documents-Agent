@@ -53,10 +53,7 @@ def test_excel_snapshot_locates_sheets_cells_formulas_and_charts(
     assert orders_meta["max_column"] == 4
     assert orders_meta["chart_count"] == 1
     assert orders_meta["charts"][0]["title"] == "Amount by order"
-    assert (
-        orders_meta["charts"][0]["series"][0]["category_ref"]
-        == "'Orders'!$A$2:$A$3"
-    )
+    assert orders_meta["charts"][0]["series"][0]["category_ref"] == "'Orders'!$A$2:$A$3"
     assert orders_meta["formula_cells"] == [
         {"cell": "D2", "formula": "=C2*2", "cached_value": None},
         {"cell": "D3", "formula": "=C3*2", "cached_value": None},
@@ -65,8 +62,7 @@ def test_excel_snapshot_locates_sheets_cells_formulas_and_charts(
     cell = next(
         block
         for block in snapshot.blocks
-        if block.locator.get("sheet") == "Orders"
-        and block.locator.get("cell") == "C2"
+        if block.locator.get("sheet") == "Orders" and block.locator.get("cell") == "C2"
     )
     assert cell.text == "10"
     assert cell.locator == {
@@ -77,9 +73,7 @@ def test_excel_snapshot_locates_sheets_cells_formulas_and_charts(
     }
     assert cell.attributes["value_type"] == "n"
 
-    orders_table = next(
-        table for table in snapshot.tables if table.locator["sheet"] == "Orders"
-    )
+    orders_table = next(table for table in snapshot.tables if table.locator["sheet"] == "Orders")
     assert orders_table.rows[0] == [
         "order_id",
         "department",
@@ -106,4 +100,3 @@ def test_excel_reader_rejects_workbooks_above_total_row_limit(
         read_excel_snapshot(path)
 
     assert error.value.code == "EXCEL_ROW_LIMIT"
-
