@@ -1,4 +1,5 @@
 from pathlib import Path
+
 import pytest
 from playwright.sync_api import Page
 
@@ -35,6 +36,10 @@ def test_upload_and_parse(page: Page, file_name, prompt_text):
     # submit_btn = page.get_by_test_id("upload-submit-btn")
     # result_area = page.get_by_test_id("result-display-area")
     # clear_btn = page.get_by_test_id("clear-btn")
+
+    file_input.set_input_files(file_path)
+    prompt_input.fill(prompt_text)
+    submit_btn.click()
 
     result_area.wait_for(timeout=30000)
     result_text = result_area.text_content()
