@@ -1,13 +1,18 @@
 from __future__ import annotations
 
 import hashlib
+import shutil
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from app.api.schemas.uploads import SupportedFormat
 from app.conversion.registry import ConversionRegistry, default_conversion_registry
 from app.infrastructure.paths import PathForbiddenError, ensure_within
+
+if TYPE_CHECKING:
+    from app.conversion.pdf import OfficePdfGate
 
 
 @dataclass(frozen=True, slots=True)
@@ -41,6 +46,7 @@ def convert_document(
     request: ConversionRequest,
     *,
     registry: ConversionRegistry | None = None,
+    office_gate: OfficePdfGate | None = None,
 ) -> ConversionResult:
     active_registry = registry or default_conversion_registry()
     source = _require_within(request.workspace_root, request.source_path, "source")
@@ -57,7 +63,6 @@ def convert_document(
     spec = active_registry.get(source_format, target_format)
     source_hash = _sha256(source)
     output.parent.mkdir(parents=True, exist_ok=True)
-    created = False
     try:
         if source_format in {
             SupportedFormat.CSV,
@@ -80,18 +85,63 @@ def convert_document(
             from app.conversion.office_extract import convert_office_to_text
 
             result = convert_office_to_text(request, spec=spec)
+        elif (
+            source_format
+            in {
+                SupportedFormat.DOCX,
+                SupportedFormat.XLSX,
+                SupportedFormat.PPTX,
+            }
+            and target_format is SupportedFormat.PDF
+        ):
+            if office_gate is None:
+                raise RuntimeError("Office PDF conversion requires an Office gate")
+            from app.conversion.pdf import convert_office_to_pdf
+
+            result = convert_office_to_pdf(request, gate=office_gate, spec=spec)
+        elif source_format is SupportedFormat.PDF and target_format in {
+            SupportedFormat.TXT,
+            SupportedFormat.MD,
+            SupportedFormat.CSV,
+        }:
+            from app.conversion.pdf import pdf_to_csv, pdf_to_text_markdown
+
+            result = (
+                pdf_to_csv(request, spec=spec)
+                if target_format is SupportedFormat.CSV
+                else pdf_to_text_markdown(request, spec=spec)
+            )
+        elif source_format is SupportedFormat.PDF and target_format in {
+            SupportedFormat.PNG,
+            SupportedFormat.JPEG,
+            SupportedFormat.WEBP,
+        }:
+            from app.conversion.page_images import pdf_to_page_images
+
+            result = pdf_to_page_images(request, spec=spec)
         else:
             raise NotImplementedError(spec.key.label)
-        created = True
     except Exception:
-        output.unlink(missing_ok=True)
+        _remove_output(output, request.workspace_root)
         raise
-    if not created or not output.is_file():
+    outputs = result.outputs or (output,)
+    if not all(path.is_file() for path in outputs):
         raise RuntimeError("conversion did not create its output")
     if _sha256(source) != source_hash:
-        output.unlink(missing_ok=True)
+        _remove_output(output, request.workspace_root)
         raise RuntimeError("source changed during conversion")
     return result
+
+
+def _remove_output(path: Path, root: Path) -> None:
+    try:
+        resolved = ensure_within(root, path)
+    except PathForbiddenError:
+        return
+    if resolved.is_file():
+        resolved.unlink(missing_ok=True)
+    elif resolved.is_dir():
+        shutil.rmtree(resolved)
 
 
 def _require_within(root: Path, candidate: Path, label: str) -> Path:
