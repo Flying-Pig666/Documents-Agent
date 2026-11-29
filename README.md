@@ -130,6 +130,8 @@ pnpm --dir frontend dev
 
 任务事件流使用 SSE，支持 `after_event_id` 或 `Last-Event-ID` 续传。事件先持久化到 `execution_events`，再进行回放和实时广播；心跳不会写入数据库。
 
+应用启动时会先检查数据库迁移，再恢复过期 Worker 租约并清理数据库不引用的 staging 文件、孤立任务目录和未登记的工作区临时文件。恢复过程会写入 `job.status`、`turn.finished` 和 `task.finished` 中断事件；已发布产物和有效租约不会被清理。
+
 结果交付接口：
 
 - `GET /api/v1/artifacts/{artifact_id}/download`

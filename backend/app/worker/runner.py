@@ -59,6 +59,7 @@ from app.scheduling.readiness import (
 )
 from app.worker.executor import JobExecutionOutcome, JobExecutionRequest, JobExecutor
 from app.worker.lease import ClaimedTask, LeaseManager, RecoveredTask
+from app.worker.recovery import append_recovery_events
 
 _log = logging.getLogger("doc_agent.worker")
 T = TypeVar("T")
@@ -148,9 +149,9 @@ class WorkerRunner:
         return self._lease
 
     async def run_once(self) -> WorkerCycleResult:
-        recovered = self._lease.recover_expired_leases()
-        for task in recovered:
-            self._emit_recovery(task)
+        recovered = self._lease.recover_expired_leases(
+            on_recovered=append_recovery_events,
+        )
 
         claimed = self._lease.claim_next()
         if claimed is None:
@@ -675,40 +676,6 @@ class WorkerRunner:
             ),
             created_at=now,
         )
-
-    def _emit_recovery(self, task: RecoveredTask) -> None:
-        with self._session_factory() as session:
-            turn_ids: tuple[str | None, ...] = (
-                task.turn_ids if task.turn_ids else (None,)
-            )
-            for turn_id in turn_ids:
-                if turn_id is None:
-                    continue
-                append_event(
-                    session,
-                    task_id=task.task_id,
-                    turn_id=turn_id,
-                    job_id=None,
-                    event_type="turn.finished",
-                    severity="warning",
-                    message="轮次因 Worker 中断被标记为 interrupted",
-                    data=TurnFinishedEventData(
-                        turn_status=TurnStatus.INTERRUPTED,
-                    ),
-                    created_at=task.recovered_at,
-                )
-            append_event(
-                session,
-                task_id=task.task_id,
-                turn_id=task.turn_ids[-1] if task.turn_ids else None,
-                job_id=None,
-                event_type="task.finished",
-                severity="warning",
-                message="任务因 Worker 中断被标记为 interrupted",
-                data=TaskFinishedEventData(task_status=TaskStatus.INTERRUPTED),
-                created_at=task.recovered_at,
-            )
-            session.commit()
 
     def _emit_readiness_updates(
         self,
