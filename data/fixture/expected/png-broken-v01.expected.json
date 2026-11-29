@@ -1,0 +1,22 @@
+{
+    "fixture":  "png-broken-v01.png",
+    "format":  "png",
+    "classification":  "risk",
+    "expectedOutcome":  "INVALID_PNG",
+    "fileSize":  31,
+    "fileSha256":  "a18cba7266a362b9c3321d859b748ac49eebff48a3542cdc5402e0ed6e3138dd",
+    "locatorSchemaVersion":  1,
+    "assertions":  {
+                       "riskCode":  "INVALID_PNG"
+                   },
+    "locators":  [
+                     {
+                         "kind":  "byte_range",
+                         "locator":  {
+                                         "start":  0,
+                                         "end":  8
+                                     },
+                         "reason":  "INVALID_PNG"
+                     }
+                 ]
+}

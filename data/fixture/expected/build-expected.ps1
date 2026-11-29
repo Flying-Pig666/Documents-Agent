@@ -21,13 +21,18 @@ if (-not (Test-Path -LiteralPath $manifestPath)) {
     exit 2
 }
 
-$rows = @(
-    Import-Csv -LiteralPath $manifestPath -Encoding UTF8 |
-        Where-Object { $_.classification -eq 'normal' } |
-        Sort-Object file_name
-)
+$locatorPath = Join-Path $PSScriptRoot 'locators.json'
+if (-not (Test-Path -LiteralPath $locatorPath)) {
+    Write-Host "[FAIL] Missing locator baseline: $locatorPath" -ForegroundColor Red
+    exit 2
+}
+$locatorDocument = Get-Content -LiteralPath $locatorPath -Encoding UTF8 -Raw |
+    ConvertFrom-Json
+$locatorMap = $locatorDocument.fixtures
+
+$rows = @(Import-Csv -LiteralPath $manifestPath -Encoding UTF8 | Sort-Object file_name)
 if ($rows.Count -eq 0) {
-    Write-Host '[FAIL] Manifest contains no normal fixtures.' -ForegroundColor Red
+    Write-Host '[FAIL] Manifest contains no fixtures.' -ForegroundColor Red
     exit 2
 }
 
@@ -43,17 +48,35 @@ $manifestRows = New-Object System.Collections.Generic.List[string]
 foreach ($row in $rows) {
     $path = Join-Path $Root $row.file_path
     if (-not (Test-Path -LiteralPath $path)) {
-        Write-Host "[FAIL] Missing normal fixture: $($row.file_name)" -ForegroundColor Red
+        Write-Host "[FAIL] Missing fixture: $($row.file_name)" -ForegroundColor Red
         exit 2
     }
 
-    $facts = Get-FixtureFacts $path $row.fixture_type
+    $locatorProperty = $locatorMap.PSObject.Properties[$row.file_name]
+    if (-not $locatorProperty) {
+        Write-Host "[FAIL] Missing locator baseline: $($row.file_name)" -ForegroundColor Red
+        exit 2
+    }
+    $locators = @($locatorProperty.Value)
+
+    if ($row.classification -eq 'normal') {
+        $facts = Get-FixtureFacts $path $row.fixture_type
+    }
+    else {
+        $facts = [ordered]@{
+            riskCode = $row.expected_outcome
+        }
+    }
     $payload = [ordered]@{
-        fixture    = $row.file_name
-        format     = $row.fixture_type
-        fileSize   = (Get-Item -LiteralPath $path).Length
-        fileSha256 = Get-Sha256 $path
-        assertions = $facts
+        fixture              = $row.file_name
+        format               = $row.fixture_type
+        classification       = $row.classification
+        expectedOutcome      = $row.expected_outcome
+        fileSize             = (Get-Item -LiteralPath $path).Length
+        fileSha256           = Get-Sha256 $path
+        locatorSchemaVersion = $locatorDocument.schemaVersion
+        assertions           = $facts
+        locators             = $locators
     }
 
     $jsonName = [System.IO.Path]::GetFileNameWithoutExtension($row.file_name) + '.expected.json'
@@ -71,8 +94,11 @@ foreach ($row in $rows) {
         $row.file_name,
         $jsonName,
         $row.fixture_type,
+        $row.classification,
+        $row.expected_outcome,
         (Get-Item -LiteralPath $path).Length,
         (Get-Sha256 $path),
+        $locators.Count,
         $flat
     ) | ForEach-Object { ConvertTo-CsvField $_ }
     $manifestRows.Add($manifestFields -join ',')
@@ -80,7 +106,7 @@ foreach ($row in $rows) {
 }
 
 $manifestLines = @(
-    'fixture_file,expected_json,fixture_type,file_size,file_sha256,assertions'
+    'fixture_file,expected_json,fixture_type,classification,expected_outcome,file_size,file_sha256,locator_count,assertions'
 ) + $manifestRows
 [System.IO.File]::WriteAllText(
     (Join-Path $PSScriptRoot 'expected-manifest.csv'),

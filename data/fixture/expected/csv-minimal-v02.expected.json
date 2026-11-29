@@ -1,12 +1,38 @@
 {
     "fixture":  "csv-minimal-v02.csv",
     "format":  "csv",
+    "classification":  "normal",
+    "expectedOutcome":  "PARSED",
     "fileSize":  57924,
     "fileSha256":  "8ea68d68498a99f823d424d980f415502f2f0f9af9d62a046c1a385fb0f1a193",
+    "locatorSchemaVersion":  1,
     "assertions":  {
                        "dataRows":  1034,
                        "columns":  6,
                        "headerNames":  "Name|Team|Position|Height(inches)|Weight(lbs)|Age",
                        "firstRowHash":  "49c77371aa48150140008d394b711feb061107b0bd5afa8b1cc639758e58f34f"
-                   }
+                   },
+    "locators":  [
+                     {
+                         "kind":  "header",
+                         "value":  "Name",
+                         "locator":  {
+                                         "line":  1,
+                                         "column_index":  1,
+                                         "char_start":  1,
+                                         "char_end":  5
+                                     }
+                     },
+                     {
+                         "kind":  "record",
+                         "value":  "Adam Donachie",
+                         "locator":  {
+                                         "record_index":  1,
+                                         "line":  2,
+                                         "column_index":  1,
+                                         "char_start":  68,
+                                         "char_end":  81
+                                     }
+                     }
+                 ]
 }

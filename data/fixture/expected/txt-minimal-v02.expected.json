@@ -1,12 +1,26 @@
 {
     "fixture":  "txt-minimal-v02.txt",
     "format":  "txt",
+    "classification":  "normal",
+    "expectedOutcome":  "PARSED",
     "fileSize":  2859,
     "fileSha256":  "17a038015e9060d8748fa0b24ae22f7f56c5c1591f95bca91e601fbb2878c435",
+    "locatorSchemaVersion":  1,
     "assertions":  {
                        "lines":  13,
                        "textLength":  2859,
                        "textSha256":  "17a038015e9060d8748fa0b24ae22f7f56c5c1591f95bca91e601fbb2878c435",
                        "preview":  "Aeque enim contingit omnibus fidibus, ut"
-                   }
+                   },
+    "locators":  [
+                     {
+                         "kind":  "line",
+                         "locator":  {
+                                         "line":  1,
+                                         "char_start":  0,
+                                         "char_end":  58
+                                     },
+                         "preview":  "Aeque enim contingit omnibus fidibus, ut"
+                     }
+                 ]
 }

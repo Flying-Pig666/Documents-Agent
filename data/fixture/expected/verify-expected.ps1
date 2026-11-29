@@ -22,13 +22,18 @@ if (-not (Test-Path -LiteralPath $manifestPath)) {
     exit 2
 }
 
-$rows = @(
-    Import-Csv -LiteralPath $manifestPath -Encoding UTF8 |
-        Where-Object { $_.classification -eq 'normal' } |
-        Sort-Object file_name
-)
+$locatorPath = Join-Path $PSScriptRoot 'locators.json'
+if (-not (Test-Path -LiteralPath $locatorPath)) {
+    Write-Host "[FAIL] Missing locator baseline: $locatorPath" -ForegroundColor Red
+    exit 2
+}
+$locatorDocument = Get-Content -LiteralPath $locatorPath -Encoding UTF8 -Raw |
+    ConvertFrom-Json
+$locatorMap = $locatorDocument.fixtures
+
+$rows = @(Import-Csv -LiteralPath $manifestPath -Encoding UTF8 | Sort-Object file_name)
 if ($rows.Count -eq 0) {
-    Write-Host '[FAIL] Manifest contains no normal fixtures.' -ForegroundColor Red
+    Write-Host '[FAIL] Manifest contains no fixtures.' -ForegroundColor Red
     exit 2
 }
 
@@ -54,7 +59,6 @@ foreach ($row in $rows) {
 
     $expected = Get-Content -LiteralPath $jsonPath -Encoding UTF8 -Raw |
         ConvertFrom-Json
-    $actual = Get-FixtureFacts $file $row.fixture_type
     $issues = @()
 
     $actualSize = (Get-Item -LiteralPath $file).Length
@@ -70,19 +74,46 @@ foreach ($row in $rows) {
     if ($expected.fileSha256 -ne (Get-Sha256 $file)) {
         $issues += 'fileSha256 mismatch'
     }
+    if ($expected.classification -ne $row.classification) {
+        $issues += "classification expected=$($expected.classification) actual=$($row.classification)"
+    }
+    if ($expected.expectedOutcome -ne $row.expected_outcome) {
+        $issues += "expectedOutcome expected=$($expected.expectedOutcome) actual=$($row.expected_outcome)"
+    }
+    if ($expected.locatorSchemaVersion -ne $locatorDocument.schemaVersion) {
+        $issues += "locatorSchemaVersion expected=$($expected.locatorSchemaVersion) actual=$($locatorDocument.schemaVersion)"
+    }
 
-    $expectedKeys = @($expected.assertions.PSObject.Properties.Name)
-    $actualKeys = @($actual.Keys)
-    foreach ($key in $actualKeys) {
-        $expectedValue = $expected.assertions.$key
-        if ("$expectedValue" -ne "$($actual[$key])") {
-            $issues += "$key expected=$expectedValue actual=$($actual[$key])"
+    $baselineLocators = $locatorMap.PSObject.Properties[$row.file_name]
+    if (-not $baselineLocators) {
+        $issues += 'missing locator baseline'
+    }
+    else {
+        $expectedLocators = ($expected.locators | ConvertTo-Json -Depth 10 -Compress)
+        $baselineLocatorsJson = ($baselineLocators.Value | ConvertTo-Json -Depth 10 -Compress)
+        if ($expectedLocators -ne $baselineLocatorsJson) {
+            $issues += 'locators mismatch'
         }
     }
-    foreach ($key in $expectedKeys) {
-        if ($key -notin $actualKeys) {
-            $issues += "unexpected expected assertion: $key"
+
+    if ($row.classification -eq 'normal') {
+        $actual = Get-FixtureFacts $file $row.fixture_type
+        $expectedKeys = @($expected.assertions.PSObject.Properties.Name)
+        $actualKeys = @($actual.Keys)
+        foreach ($key in $actualKeys) {
+            $expectedValue = $expected.assertions.$key
+            if ("$expectedValue" -ne "$($actual[$key])") {
+                $issues += "$key expected=$expectedValue actual=$($actual[$key])"
+            }
         }
+        foreach ($key in $expectedKeys) {
+            if ($key -notin $actualKeys) {
+                $issues += "unexpected expected assertion: $key"
+            }
+        }
+    }
+    elseif ($expected.assertions.riskCode -ne $row.expected_outcome) {
+        $issues += "riskCode expected=$($expected.assertions.riskCode) actual=$($row.expected_outcome)"
     }
 
     if ($issues.Count -eq 0) {
