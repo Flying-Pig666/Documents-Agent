@@ -305,6 +305,18 @@ function assertArtifactId(artifactId: string): void {
   }
 }
 
+function assertOriginalIds(taskId: string, uploadId: string): void {
+  if (!isUuid(taskId) || !isUuid(uploadId)) {
+    throw new PreviewRequestError({
+      reason: 'invalid_artifact_id',
+      message: '原稿标识无效，已停止预览请求',
+      suggestion: '原稿预览只接受后端签发的任务和上传 UUID。',
+      code: null,
+      requestId: null,
+    });
+  }
+}
+
 export async function loadPreviewManifest(
   artifactId: string,
   signal?: AbortSignal,
@@ -328,12 +340,50 @@ export async function loadPreviewTablePage(
   return normalizeTablePage(payload, page);
 }
 
+export async function loadOriginalPreviewManifest(
+  taskId: string,
+  uploadId: string,
+  signal?: AbortSignal,
+): Promise<PreviewManifest> {
+  assertOriginalIds(taskId, uploadId);
+  const raw = await requestJson(
+    ARTIFACT_ROUTES.originalPreview(taskId, uploadId),
+    signal,
+  );
+  return normalizeManifest(raw, uploadId);
+}
+
+export async function loadOriginalPreviewTablePage(
+  taskId: string,
+  uploadId: string,
+  page: number,
+  sheet?: string | null,
+  signal?: AbortSignal,
+): Promise<PreviewTablePage> {
+  assertOriginalIds(taskId, uploadId);
+  const raw = await requestJson(
+    ARTIFACT_ROUTES.originalPreviewPage(taskId, uploadId, page, sheet),
+    signal,
+  );
+  const record = recordOf(raw);
+  const payload = record['table'] !== undefined ? record['table'] : raw;
+  return normalizeTablePage(payload, page);
+}
+
 /**
  * 页面大图 URL：交给 `<img src>` 按需加载（Design.md §6.12 第 6 条），
  * 不在前端预取全部页面，也不自行拼接含哈希的缓存键。
  */
 export function previewPageImageUrl(artifactId: string, page: number): string {
   return ARTIFACT_ROUTES.previewPage(artifactId, page);
+}
+
+export function originalPreviewPageImageUrl(
+  taskId: string,
+  uploadId: string,
+  page: number,
+): string {
+  return ARTIFACT_ROUTES.originalPreviewPage(taskId, uploadId, page);
 }
 
 export function toPreviewFailure(error: unknown): PreviewFailure {

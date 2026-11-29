@@ -132,6 +132,15 @@ pnpm --dir frontend dev
 
 应用启动时会先检查数据库迁移，再恢复过期 Worker 租约并清理数据库不引用的 staging 文件、孤立任务目录和未登记的工作区临时文件。恢复过程会写入 `job.status`、`turn.finished` 和 `task.finished` 中断事件；已发布产物和有效租约不会被清理。
 
+预览接口：
+
+- `GET /api/v1/artifacts/{artifact_id}/preview`
+- `GET /api/v1/artifacts/{artifact_id}/preview/pages/{page}`
+- `GET /api/v1/tasks/{task_id}/uploads/{upload_id}/preview`
+- `GET /api/v1/tasks/{task_id}/uploads/{upload_id}/preview/pages/{page}`
+
+原稿预览只接受任务和上传 UUID，并校验当前任务归属、文件大小和 SHA-256；不会接受文件名或文件系统路径。
+
 结果交付接口：
 
 - `GET /api/v1/artifacts/{artifact_id}/download`
