@@ -218,8 +218,12 @@ def test_office_process_snapshot_only_tracks_automation_instances(
             stderr="",
         )
 
+    def fake_which(_: str) -> str:
+        return "powershell.exe"
+
     monkeypatch.setattr(gate_module.sys, "platform", "win32")
     monkeypatch.setattr(gate_module.subprocess, "run", fake_run)
+    monkeypatch.setattr(gate_module.shutil, "which", fake_which)
 
     assert gate_module._office_process_ids("excel") == {123, 456}
     script = commands[0][-1]
