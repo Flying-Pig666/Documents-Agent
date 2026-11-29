@@ -180,10 +180,8 @@ function WorkspacePage({ taskId }: { taskId?: string }) {
                   taskId={taskId}
                   detail={taskQuery.data}
                   onViewResults={(artifactId) => {
-                    if (artifactId !== null) {
-                      selectArtifact(artifactId);
-                      setPreviewView('result');
-                    }
+                    selectArtifact(artifactId);
+                    setPreviewView('result');
                   }}
                   dock={
                     listBaselineCandidates(taskQuery.data).length > 0 ? (

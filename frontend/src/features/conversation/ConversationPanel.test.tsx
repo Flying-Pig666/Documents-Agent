@@ -301,6 +301,47 @@ describe('T23 conversation panel', () => {
     expect(usePreviewStore.getState().view).toBe('result');
   });
 
+  it('switches to a clean result view for group-only deliverables', async () => {
+    const groupId = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+    usePreviewStore.setState({
+      view: 'original',
+      selectedArtifactId: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd',
+    });
+    renderTask(
+      completedTaskDetail({
+        artifacts: [],
+        result_groups: [
+          {
+            result_group_id: groupId,
+            job_id: readJobId,
+            target_format: 'png',
+            label: '页面图片',
+            artifact_ids: [
+              'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee',
+            ],
+            state: 'published',
+          },
+        ],
+        jobs: [
+          job({
+            result_artifact_id: null,
+            result_group_id: groupId,
+            result_artifact_ids: [
+              'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee',
+            ],
+          }),
+        ],
+      }),
+    );
+
+    fireEvent.click(
+      await screen.findByRole('button', { name: /查看结果/ }),
+    );
+
+    expect(usePreviewStore.getState().selectedArtifactId).toBeNull();
+    expect(usePreviewStore.getState().view).toBe('result');
+  });
+
   it('renders the assistant read answer with source locators', async () => {
     renderTask(
       taskDetail({
