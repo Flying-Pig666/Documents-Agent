@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict
 
 from app.documents.excel.editor import ExcelTransformPlan
 from app.documents.ppt.editor import PowerPointEditPlan
@@ -20,23 +20,17 @@ class DocumentToolSpec(BaseModel):
 
 
 class ReadToolRequest(BaseModel):
-    source_path: str
-    workspace_root: str | None = None
+    artifact_id: str
 
 
 class EditToolRequest(BaseModel):
-    source_path: str
-    output_path: str
-    workspace_root: str
+    source_artifact_id: str
+    output_slot: str
     plan: dict[str, Any]
 
 
 class ExcelTransformToolRequest(EditToolRequest):
     recalculate: bool = False
-    recalculator: str | None = Field(
-        default=None,
-        description="Optional named internal recalculator; not a path.",
-    )
 
 
 def _spec(

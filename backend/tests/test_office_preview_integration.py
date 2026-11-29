@@ -235,3 +235,49 @@ def test_docx_preview_uses_hash_bound_office_render_cache(tmp_path: Path) -> Non
     assert len(cache_pdfs) == 1
     assert artifact.sha256 in str(cache_pdfs[0])
 
+
+def test_pptx_preview_uses_office_renderer(tmp_path: Path) -> None:
+    gate = FakeOfficeGate()
+    app = _app(tmp_path, office_gate=gate)
+    with TestClient(app) as client:
+        task = _task(client)
+        artifact = _seed(
+            app,
+            task,
+            tmp_path,
+            name="deck.pptx",
+            content=b"deterministic fake pptx content",
+        )
+        manifest = client.get(f"/api/v1/artifacts/{artifact.id}/preview")
+
+    assert manifest.status_code == 200
+    assert manifest.json()["kind"] == "pages"
+    assert manifest.json()["page_count"] == 2
+    assert gate.calls == ["powerpoint"]
+
+
+def test_corrupt_office_render_cache_is_rebuilt(tmp_path: Path) -> None:
+    gate = FakeOfficeGate()
+    app = _app(tmp_path, office_gate=gate)
+    with TestClient(app) as client:
+        task = _task(client)
+        artifact = _seed(
+            app,
+            task,
+            tmp_path,
+            name="cached.docx",
+            content=b"deterministic fake docx content",
+        )
+        first = client.get(f"/api/v1/artifacts/{artifact.id}/preview")
+        assert first.status_code == 200
+        cache_pdf = next(
+            (tmp_path / "tasks" / task["task_id"] / "previews").rglob("*.pdf"),
+        )
+        cache_pdf.write_bytes(b"corrupt cache")
+
+        second = client.get(f"/api/v1/artifacts/{artifact.id}/preview")
+
+    assert second.status_code == 200
+    assert second.json()["page_count"] == 2
+    assert gate.calls == ["word", "word"]
+

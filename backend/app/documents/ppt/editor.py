@@ -9,9 +9,11 @@ import tempfile
 from pathlib import Path
 from typing import Any, Literal
 
+from lxml import etree
 from PIL import Image
 from pptx import Presentation
 from pptx.enum.text import PP_ALIGN
+from pptx.opc.constants import RELATIONSHIP_TYPE as RT
 from pptx.shapes.base import BaseShape
 from pptx.shapes.group import GroupShape
 from pptx.util import Pt
@@ -58,6 +60,9 @@ class PowerPointEditOperation(BaseModel):
     bold: bool | None = None
     italic: bool | None = None
     alignment: PowerPointAlignment | None = None
+    space_before_pt: float | None = Field(default=None, ge=0, le=500)
+    space_after_pt: float | None = Field(default=None, ge=0, le=500)
+    line_spacing: float | None = Field(default=None, gt=0, le=10)
     left: int | None = Field(default=None, ge=0)
     top: int | None = Field(default=None, ge=0)
     width: int | None = Field(default=None, gt=0)
@@ -217,6 +222,13 @@ def _format_shape(operation: PowerPointEditOperation, slide: Any) -> None:
     if operation.alignment is not None:
         for paragraph in shape.text_frame.paragraphs:
             paragraph.alignment = _ALIGNMENTS[operation.alignment]
+    for paragraph in shape.text_frame.paragraphs:
+        if operation.space_before_pt is not None:
+            paragraph.space_before = Pt(operation.space_before_pt)
+        if operation.space_after_pt is not None:
+            paragraph.space_after = Pt(operation.space_after_pt)
+        if operation.line_spacing is not None:
+            paragraph.line_spacing = operation.line_spacing
 
 
 def _geometry(operation: PowerPointEditOperation) -> dict[str, int]:
@@ -356,6 +368,33 @@ def _set_theme_font(
             "INVALID_OPERATION",
             "set_theme_font requires font_name",
         )
+    theme_parts = set()
+    for slide_master in presentation.slide_masters:
+        for relationship in slide_master.part.rels.values():
+            if relationship.reltype != RT.THEME:
+                continue
+            part = relationship.target_part
+            if str(part.partname) in theme_parts:
+                continue
+            theme_parts.add(str(part.partname))
+            root = etree.fromstring(part.blob)
+            namespaces = {
+                "a": "http://schemas.openxmlformats.org/drawingml/2006/main",
+            }
+            for font_group in ("majorFont", "minorFont"):
+                for typeface in ("latin", "ea", "cs"):
+                    element = root.find(
+                        f".//a:{font_group}/a:{typeface}",
+                        namespaces,
+                    )
+                    if element is not None:
+                        element.set("typeface", operation.font_name)
+            part._blob = etree.tostring(
+                root,
+                xml_declaration=True,
+                encoding="UTF-8",
+                standalone=True,
+            )
     for slide in presentation.slides:
         for shape in slide.shapes:
             for run in _run_fonts(shape):

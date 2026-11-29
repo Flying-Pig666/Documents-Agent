@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import base64
+import contextlib
+import csv
 import hashlib
 import os
 import shutil
@@ -164,19 +166,71 @@ def _sha256(path: Path) -> str:
 
 def _terminate_process_tree(process: subprocess.Popen[str]) -> None:
     if sys.platform == "win32":
-        subprocess.run(
-            [
-                "taskkill",
-                "/PID",
-                str(process.pid),
-                "/T",
-                "/F",
-            ],
-            capture_output=True,
-            check=False,
-        )
+        with contextlib.suppress(OSError):
+            subprocess.run(
+                [
+                    "taskkill",
+                    "/PID",
+                    str(process.pid),
+                    "/T",
+                    "/F",
+                ],
+                capture_output=True,
+                check=False,
+            )
+        with contextlib.suppress(OSError):
+            process.kill()
         return
-    process.kill()
+    with contextlib.suppress(OSError):
+        process.kill()
+
+
+_OFFICE_IMAGES: dict[OfficeApplication, str] = {
+    "word": "WINWORD.EXE",
+    "excel": "EXCEL.EXE",
+    "powerpoint": "POWERPNT.EXE",
+}
+
+
+def _office_process_ids(application: OfficeApplication) -> set[int]:
+    if sys.platform != "win32":
+        return set()
+    result = subprocess.run(
+        [
+            "tasklist",
+            "/FI",
+            f"IMAGENAME eq {_OFFICE_IMAGES[application]}",
+            "/FO",
+            "CSV",
+            "/NH",
+        ],
+        capture_output=True,
+        check=False,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    ids: set[int] = set()
+    for row in csv.reader(result.stdout.splitlines()):
+        if len(row) < 2:
+            continue
+        with contextlib.suppress(ValueError):
+            ids.add(int(row[1]))
+    return ids
+
+
+def _terminate_new_office_processes(
+    application: OfficeApplication,
+    before: set[int],
+) -> None:
+    after = _office_process_ids(application)
+    for process_id in after - before:
+        with contextlib.suppress(OSError):
+            subprocess.run(
+                ["taskkill", "/PID", str(process_id), "/F"],
+                capture_output=True,
+                check=False,
+            )
 
 
 class PowerShellComRunner:
@@ -213,6 +267,7 @@ class PowerShellComRunner:
             if sys.platform == "win32"
             else 0
         )
+        office_processes_before = _office_process_ids(application)
         process = subprocess.Popen(
             [
                 executable,
@@ -235,7 +290,17 @@ class PowerShellComRunner:
             stdout, stderr = process.communicate(timeout=timeout_seconds)
         except subprocess.TimeoutExpired as exc:
             _terminate_process_tree(process)
-            process.communicate(timeout=5)
+            _terminate_new_office_processes(
+                application,
+                office_processes_before,
+            )
+            try:
+                process.communicate(timeout=5)
+            except subprocess.TimeoutExpired:
+                with contextlib.suppress(OSError):
+                    process.kill()
+                with contextlib.suppress(subprocess.TimeoutExpired):
+                    process.communicate(timeout=1)
             raise OfficeComTimeoutError(
                 "OFFICE_TIMEOUT",
                 f"Office {application} operation exceeded {timeout_seconds} seconds",
@@ -389,6 +454,14 @@ class OfficeComGate:
 
         source_hash = _sha256(source)
         output.parent.mkdir(parents=True, exist_ok=True)
+        com_source = source
+        working_copy: Path | None = None
+        if application == "excel":
+            working_copy = source.with_name(
+                f".{source.name}.{uuid4().hex}.working{source.suffix}",
+            )
+            shutil.copy2(source, working_copy)
+            com_source = working_copy
         temporary = output.with_name(
             f".{output.name}.{uuid4().hex}.partial{output.suffix}",
         )
@@ -396,7 +469,7 @@ class OfficeComGate:
             with _COM_SEMAPHORE:
                 self._runner.run(
                     application,
-                    source,
+                    com_source,
                     temporary,
                     operation,
                     self._timeout_seconds,
@@ -422,4 +495,6 @@ class OfficeComGate:
         finally:
             if temporary.exists():
                 temporary.unlink()
+            if working_copy is not None and working_copy.exists():
+                working_copy.unlink()
         return output

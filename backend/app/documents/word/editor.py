@@ -7,7 +7,7 @@ import hashlib
 import os
 import tempfile
 from pathlib import Path
-from typing import Literal
+from typing import Literal, Protocol
 
 from docx import Document
 from docx.document import Document as DocumentObject
@@ -19,6 +19,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app.documents.snapshot import DocumentToolError
 from app.documents.word.reader import _word_warnings
+from app.infrastructure.office.gate import OfficeComGate
 from app.infrastructure.paths import PathForbiddenError, ensure_within
 
 WordOperationName = Literal[
@@ -40,6 +41,15 @@ _ALIGNMENTS: dict[WordAlignment, WD_ALIGN_PARAGRAPH] = {
 
 class WordEditError(DocumentToolError):
     """Raised when a Word operation cannot be completed safely."""
+
+
+class WordFieldUpdater(Protocol):
+    def update_word_fields(
+        self,
+        source_path: str | Path,
+        output_path: str | Path,
+        workspace_root: str | Path,
+    ) -> Path: ...
 
 
 class WordEditOperation(BaseModel):
@@ -66,6 +76,7 @@ class WordEditPlan(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     operations: list[WordEditOperation] = Field(min_length=1, max_length=100)
+    refresh_fields: bool = False
 
 
 class WordEditResult(BaseModel):
@@ -259,6 +270,7 @@ def edit_word_document(
     *,
     workspace_root: str | Path,
     plan: WordEditPlan,
+    office_gate: WordFieldUpdater | None = None,
 ) -> WordEditResult:
     """Apply a validated Word operation plan to a new, verified DOCX file."""
     source, output = _resolve_paths(source_path, output_path, workspace_root)
@@ -298,8 +310,14 @@ def edit_word_document(
             document.save(str(temporary))
             verification = Document(str(temporary))
             len(verification.paragraphs)
-            os.replace(temporary, output)
-            temporary = None
+            if plan.refresh_fields:
+                updater = office_gate or OfficeComGate(timeout_seconds=120)
+                updater.update_word_fields(temporary, output, workspace_root)
+                temporary.unlink()
+                temporary = None
+            else:
+                os.replace(temporary, output)
+                temporary = None
         finally:
             if temporary is not None and temporary.exists():
                 temporary.unlink()
@@ -320,4 +338,22 @@ def edit_word_document(
         output_hash=_sha256(output),
         change_count=len(plan.operations),
         warnings=warnings,
+    )
+
+
+def format_word_document(
+    source_path: str | Path,
+    output_path: str | Path,
+    *,
+    workspace_root: str | Path,
+    plan: WordEditPlan,
+    office_gate: WordFieldUpdater | None = None,
+) -> WordEditResult:
+    """Format Word content and refresh fields/TOC before publishing the file."""
+    return edit_word_document(
+        source_path,
+        output_path,
+        workspace_root=workspace_root,
+        plan=plan.model_copy(update={"refresh_fields": True}),
+        office_gate=office_gate,
     )

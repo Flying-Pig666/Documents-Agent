@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import sys
 import threading
 import time
 from pathlib import Path
@@ -149,6 +150,8 @@ def test_gate_supports_word_field_updates_and_excel_recalculation(
         ("word", "fields"),
         ("excel", "recalculate"),
     ]
+    assert runner.calls[1][1] != excel_source
+    assert excel_source.read_bytes() == b"fake xlsx"
 
 
 def test_windows_timeout_cleanup_terminates_the_full_process_tree(
@@ -162,9 +165,35 @@ def test_windows_timeout_cleanup_terminates_the_full_process_tree(
     class Process:
         pid = 4321
 
+        def kill(self) -> None:
+            pass
+
     monkeypatch.setattr(gate_module.sys, "platform", "win32")
     monkeypatch.setattr(gate_module.subprocess, "run", record)
     gate_module._terminate_process_tree(Process())  # type: ignore[arg-type]
 
     assert calls == [["taskkill", "/PID", "4321", "/T", "/F"]]
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="PowerShell process test")
+def test_powershell_runner_kills_real_timed_out_process(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(gate_module, "_POWERSHELL_SCRIPT", "Start-Sleep -Seconds 30")
+    runner = gate_module.PowerShellComRunner()
+    source = tmp_path / "source.docx"
+    source.write_bytes(b"source")
+    started = time.monotonic()
+
+    with pytest.raises(OfficeComTimeoutError):
+        runner.run(
+            "word",
+            source,
+            tmp_path / "output.pdf",
+            "pdf",
+            1,
+        )
+
+    assert time.monotonic() - started < 10
 

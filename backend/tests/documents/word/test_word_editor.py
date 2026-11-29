@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import shutil
 from pathlib import Path
 
 import pytest
@@ -14,6 +15,7 @@ from backend.app.documents.word.editor import (
     WordEditOperation,
     WordEditPlan,
     edit_word_document,
+    format_word_document,
 )
 from backend.app.documents.word.reader import read_word_snapshot
 
@@ -138,4 +140,49 @@ def test_word_edit_rejects_source_overwrite_and_paths_outside_workspace(
             workspace_root=tmp_path,
             plan=plan,
         )
+
+
+def test_word_format_refreshes_fields_and_toc_through_injected_com_gate(
+    tmp_path: Path,
+) -> None:
+    source = tmp_path / "source.docx"
+    output = tmp_path / "formatted.docx"
+    _make_docx(source)
+    calls: list[tuple[Path, Path, Path]] = []
+
+    class FakeGate:
+        def update_word_fields(
+            self,
+            source_path: str | Path,
+            output_path: str | Path,
+            workspace_root: str | Path,
+        ) -> Path:
+            source = Path(source_path)
+            destination = Path(output_path)
+            root = Path(workspace_root)
+            calls.append((source, destination, root))
+            shutil.copy2(source, destination)
+            return destination
+
+    result = format_word_document(
+        source,
+        output,
+        workspace_root=tmp_path,
+        plan=WordEditPlan(
+            operations=[
+                WordEditOperation(
+                    operation="format_paragraph",
+                    locator={"part": "body", "paragraph_index": 1},
+                    font_name="SimSun",
+                    font_size_pt=12,
+                ),
+            ],
+        ),
+        office_gate=FakeGate(),
+    )
+
+    assert result.change_count == 1
+    assert len(calls) == 1
+    assert calls[0][1] == output
+    assert output.is_file()
 

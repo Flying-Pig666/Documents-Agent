@@ -7,7 +7,7 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, Protocol, cast
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import openpyxl
 import pymupdf
@@ -380,7 +380,13 @@ class PreviewService:
     def _office_pdf(self, resolved: _ResolvedArtifact) -> Path:
         cache_path = self._page_cache_dir(resolved) / "rendered.pdf"
         if cache_path.is_file():
-            return cache_path
+            try:
+                with pymupdf.open(cache_path) as document:
+                    if len(document) > 0:
+                        return cache_path
+            except Exception:
+                pass
+            cache_path.unlink()
         cache_path.parent.mkdir(parents=True, exist_ok=True)
         try:
             if resolved.artifact_format == "docx":
@@ -486,7 +492,9 @@ class PreviewService:
                     "PDF 页面无法渲染",
                 ) from exc
             cache_path.parent.mkdir(parents=True, exist_ok=True)
-            temporary = cache_path.with_suffix(f".{os.getpid()}.partial.png")
+            temporary = cache_path.with_suffix(
+                f".{uuid4().hex}.partial.png",
+            )
             temporary.write_bytes(content)
             os.replace(temporary, cache_path)
         return PreviewPageContent(

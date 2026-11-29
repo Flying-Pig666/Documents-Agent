@@ -14,6 +14,7 @@ from typing import Any, Literal
 
 import openpyxl
 from openpyxl.chart import BarChart, Reference
+from openpyxl.utils import column_index_from_string
 from openpyxl.worksheet.worksheet import Worksheet
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -153,6 +154,20 @@ def _required_column(headers: dict[str, int], name: str) -> int:
         ) from exc
 
 
+def _reject_formula_rows(operation: ExcelOperation, worksheet: Worksheet) -> None:
+    for row in worksheet.iter_rows(
+        min_row=2,
+        max_row=worksheet.max_row,
+        min_col=1,
+        max_col=worksheet.max_column,
+    ):
+        if any(cell.data_type == "f" for cell in row):
+            raise ExcelTransformError(
+                "EXCEL_FORMULA_ROW_TRANSFORM_UNSAFE",
+                f"{operation.operation} cannot safely move formula rows",
+            )
+
+
 def _clean_whitespace(worksheet: Worksheet) -> None:
     for row in worksheet.iter_rows():
         for cell in row:
@@ -169,12 +184,15 @@ def _drop_duplicates(worksheet: Worksheet, columns: list[str]) -> None:
     headers = _header_map(worksheet)
     indices = [_required_column(headers, column) for column in columns]
     seen: set[tuple[Any, ...]] = set()
+    delete_rows: list[int] = []
     for row_index in range(2, worksheet.max_row + 1):
         key = tuple(worksheet.cell(row_index, index).value for index in indices)
         if key in seen:
-            worksheet.delete_rows(row_index, 1)
+            delete_rows.append(row_index)
             continue
         seen.add(key)
+    for row_index in reversed(delete_rows):
+        worksheet.delete_rows(row_index, 1)
 
 
 def _fill_missing(
@@ -414,14 +432,17 @@ def _add_bar_chart(operation: ExcelOperation, worksheet: Worksheet) -> None:
 def _verify_chart_references(path: Path) -> list[str]:
     snapshot = read_excel_snapshot(path)
     sheet_sizes = {
-        str(sheet["name"]): int(sheet["max_row"])
+        str(sheet["name"]): (
+            int(sheet["max_row"]),
+            int(sheet["max_column"]),
+        )
         for sheet in snapshot.metadata["sheets"]
     }
     warnings: list[str] = []
     for sheet in snapshot.metadata["sheets"]:
         for chart in sheet["charts"]:
             for series in chart["series"]:
-                for key in ("category_ref", "value_ref"):
+                for key in ("name_ref", "category_ref", "value_ref"):
                     reference = series.get(key)
                     if not isinstance(reference, str):
                         continue
@@ -431,7 +452,21 @@ def _verify_chart_references(path: Path) -> list[str]:
                         continue
                     sheet_name = match.group("sheet")
                     end_row = int(match.group("end_row") or match.group("start_row"))
-                    if sheet_name not in sheet_sizes or end_row > sheet_sizes[sheet_name]:
+                    start_row = int(match.group("start_row"))
+                    start_col = column_index_from_string(match.group("start_col"))
+                    end_col = column_index_from_string(
+                        match.group("end_col") or match.group("start_col"),
+                    )
+                    if sheet_name not in sheet_sizes:
+                        warnings.append("EXCEL_CHART_REFERENCE_INVALID")
+                        continue
+                    max_row, max_column = sheet_sizes[sheet_name]
+                    if (
+                        start_row < 1
+                        or end_row > max_row
+                        or start_col < 1
+                        or end_col > max_column
+                    ):
                         warnings.append("EXCEL_CHART_REFERENCE_INVALID")
     return sorted(set(warnings))
 
@@ -481,9 +516,12 @@ def _formula_caches_complete(path: Path) -> bool:
                 for cell in row:
                     if (
                         cell.data_type == "f"
-                        and value_book[worksheet.title][cell.coordinate].value is None
                     ):
-                        return False
+                        cached = value_book[worksheet.title][cell.coordinate].value
+                        if cached is None or (
+                            isinstance(cached, str) and cached.startswith("#")
+                        ):
+                            return False
         return True
     finally:
         formula_book.close()
@@ -511,12 +549,15 @@ def transform_excel_document(
             if operation.operation == "clean_whitespace":
                 _clean_whitespace(worksheet)
             elif operation.operation == "drop_duplicates":
+                _reject_formula_rows(operation, worksheet)
                 _drop_duplicates(worksheet, operation.columns)
             elif operation.operation == "fill_missing":
                 _fill_missing(worksheet, operation.column, operation.value)
             elif operation.operation == "filter_rows":
+                _reject_formula_rows(operation, worksheet)
                 _filter_rows(operation, worksheet)
             elif operation.operation == "sort_rows":
+                _reject_formula_rows(operation, worksheet)
                 _sort_rows(operation, worksheet)
             elif operation.operation == "group_summary":
                 _group_summary(operation, worksheet)

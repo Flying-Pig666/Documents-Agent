@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import zipfile
 from pathlib import Path
 
 from PIL import Image
@@ -64,6 +65,9 @@ def test_ppt_edit_changes_text_geometry_picture_notes_order_and_theme(
                     font_size_pt=24,
                     bold=True,
                     alignment="center",
+                    space_before_pt=8,
+                    space_after_pt=12,
+                    line_spacing=1.2,
                 ),
                 PowerPointEditOperation(
                     operation="move_shape",
@@ -132,9 +136,19 @@ def test_ppt_edit_changes_text_geometry_picture_notes_order_and_theme(
     assert marker.text_frame.paragraphs[0].alignment.name == "CENTER"
     assert marker.text_frame.paragraphs[0].runs[0].font.name == "Aptos"
     assert marker.text_frame.paragraphs[0].runs[0].font.size.pt == 24
+    assert marker.text_frame.paragraphs[0].space_before.pt == 8
+    assert marker.text_frame.paragraphs[0].space_after.pt == 12
+    assert marker.text_frame.paragraphs[0].line_spacing == 1.2
     assert updated.slides[1].has_notes_slide
     assert updated.slides[1].notes_slide.notes_text_frame.text == "Updated note"
     assert len([shape for shape in updated.slides[1].shapes if shape.shape_type == 13]) == 1
+    with zipfile.ZipFile(output) as package:
+        theme_xml = b"".join(
+            package.read(name)
+            for name in package.namelist()
+            if name.startswith("ppt/theme/theme") and name.endswith(".xml")
+        ).decode()
+    assert 'typeface="Aptos"' in theme_xml
 
 
 def test_ppt_edit_preserves_complex_objects_and_returns_warnings(

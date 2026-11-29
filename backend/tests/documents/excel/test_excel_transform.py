@@ -1,14 +1,17 @@
-# pyright: reportMissingTypeStubs=false, reportAttributeAccessIssue=false, reportOptionalMemberAccess=false, reportGeneralTypeIssues=false, reportArgumentType=false, reportUnknownMemberType=false, reportUnknownVariableType=false, reportUnknownArgumentType=false
+# pyright: reportMissingTypeStubs=false, reportAttributeAccessIssue=false, reportOptionalMemberAccess=false, reportGeneralTypeIssues=false, reportArgumentType=false, reportCallIssue=false, reportUnknownMemberType=false, reportUnknownVariableType=false, reportUnknownArgumentType=false
 from __future__ import annotations
 
 import hashlib
 from pathlib import Path
 
 import openpyxl
+import pytest
 import xlsxwriter
+from openpyxl.chart import BarChart, Reference
 
 from backend.app.documents.excel.editor import (
     ExcelOperation,
+    ExcelTransformError,
     ExcelTransformPlan,
     transform_excel_document,
 )
@@ -165,4 +168,146 @@ def test_excel_recalculation_verifies_formula_cache_and_expected_cells(
     assert result.warnings == []
     assert len(edited_inputs) == 1
     assert output.is_file()
+
+
+def test_excel_dedup_keeps_only_one_row_from_repeated_keys(
+    tmp_path: Path,
+) -> None:
+    source = tmp_path / "duplicates.xlsx"
+    output = tmp_path / "deduplicated.xlsx"
+    workbook = openpyxl.Workbook()
+    sheet = workbook.active
+    assert sheet is not None
+    sheet.append(["id", "value"])
+    for value in (1, 1, 1, 2, 2):
+        sheet.append([value, f"v{value}"])
+    workbook.save(source)
+    workbook.close()
+
+    transform_excel_document(
+        source,
+        output,
+        workspace_root=tmp_path,
+        plan=ExcelTransformPlan(
+            operations=[
+                ExcelOperation(
+                    operation="drop_duplicates",
+                    sheet="Sheet",
+                    columns=["id"],
+                ),
+            ],
+        ),
+    )
+
+    result = openpyxl.load_workbook(output, data_only=False)
+    sheet = result.active
+    assert sheet is not None
+    assert [sheet.cell(row=row, column=1).value for row in range(2, 4)] == [1, 2]
+    assert sheet.max_row == 3
+    result.close()
+
+
+def test_excel_sort_rejects_formula_rows_instead_of_corrupting_references(
+    tmp_path: Path,
+) -> None:
+    source = tmp_path / "formula-sort.xlsx"
+    output = tmp_path / "sorted.xlsx"
+    workbook = openpyxl.Workbook()
+    sheet = workbook.active
+    assert sheet is not None
+    sheet.append(["value", "double"])
+    sheet.append([1, "=A2*2"])
+    sheet.append([2, "=A3*2"])
+    workbook.save(source)
+    workbook.close()
+
+    with pytest.raises(ExcelTransformError) as error:
+        transform_excel_document(
+            source,
+            output,
+            workspace_root=tmp_path,
+            plan=ExcelTransformPlan(
+                operations=[
+                    ExcelOperation(
+                        operation="sort_rows",
+                        sheet="Sheet",
+                        columns=["value"],
+                        ascending=[False],
+                    ),
+                ],
+            ),
+        )
+
+    assert error.value.code == "EXCEL_FORMULA_ROW_TRANSFORM_UNSAFE"
+    assert not output.exists()
+
+
+def test_excel_chart_verification_checks_columns_and_rows(
+    tmp_path: Path,
+) -> None:
+    source = tmp_path / "invalid-chart.xlsx"
+    output = tmp_path / "invalid-chart-output.xlsx"
+    workbook = openpyxl.Workbook()
+    sheet = workbook.active
+    assert sheet is not None
+    sheet.append(["category", "value"])
+    sheet.append(["A", 1])
+    chart = BarChart()
+    chart.add_data(Reference(sheet, min_col=26, min_row=1, max_row=2))
+    chart.set_categories(Reference(sheet, min_col=1, min_row=2, max_row=2))
+    sheet.add_chart(chart, "E2")
+    workbook.save(source)
+    workbook.close()
+
+    result = transform_excel_document(
+        source,
+        output,
+        workspace_root=tmp_path,
+        plan=ExcelTransformPlan(
+            operations=[
+                ExcelOperation(operation="clean_whitespace", sheet="Sheet"),
+            ],
+        ),
+    )
+
+    assert "EXCEL_CHART_REFERENCE_INVALID" in result.warnings
+
+
+def test_excel_recalculation_rejects_error_cached_values(
+    tmp_path: Path,
+) -> None:
+    source = tmp_path / "error-formula.xlsx"
+    output = tmp_path / "error-output.xlsx"
+    workbook = openpyxl.Workbook()
+    sheet = workbook.active
+    assert sheet is not None
+    sheet["A1"] = 1
+    sheet["B1"] = "=1/0"
+    workbook.save(source)
+    workbook.close()
+
+    def recalculate(edited: Path, destination: Path) -> None:
+        del edited
+        recalculated = xlsxwriter.Workbook(destination)
+        worksheet = recalculated.add_worksheet("Sheet")
+        worksheet.write_number("A1", 1)
+        worksheet.write_formula("B1", "=1/0", None, "#DIV/0!")
+        recalculated.close()
+
+    with pytest.raises(ExcelTransformError) as error:
+        transform_excel_document(
+            source,
+            output,
+            workspace_root=tmp_path,
+            plan=ExcelTransformPlan(
+                operations=[
+                    ExcelOperation(operation="clean_whitespace", sheet="Sheet"),
+                ],
+            ),
+            recalculate=True,
+            recalculator=recalculate,
+        )
+
+    assert error.value.code == "EXCEL_RECALC_UNVERIFIED"
+    assert not output.exists()
 
