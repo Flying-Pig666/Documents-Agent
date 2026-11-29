@@ -1,0 +1,22 @@
+{
+    "fixture":  "md-gbk-v01.md",
+    "format":  "md",
+    "classification":  "risk",
+    "expectedOutcome":  "UNSUPPORTED_ENCODING",
+    "fileSize":  11,
+    "fileSha256":  "4998151228243421f68e7ffc82b484495f5da15075545641ed78d193befa2eee",
+    "locatorSchemaVersion":  1,
+    "assertions":  {
+                       "riskCode":  "UNSUPPORTED_ENCODING"
+                   },
+    "locators":  [
+                     {
+                         "kind":  "byte_range",
+                         "locator":  {
+                                         "start":  0,
+                                         "end":  11
+                                     },
+                         "reason":  "UNSUPPORTED_ENCODING"
+                     }
+                 ]
+}

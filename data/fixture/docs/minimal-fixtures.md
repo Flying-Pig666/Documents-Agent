@@ -16,6 +16,7 @@ data/fixture/
 ├── expected/                 # 预期结果基准（T45 交付物）
 │   ├── *.expected.json
 │   ├── expected-manifest.csv
+│   ├── locators.json
 │   ├── _extract.ps1
 │   ├── build-expected.ps1
 │   ├── verify-expected.ps1
@@ -85,7 +86,7 @@ powershell -NoProfile -File .\data\fixture\expected\build-expected.ps1
 ```
 
 返回码：`0` 全部一致 / `1` 有不一致 / `2` 清单或基准缺失。
-CI 会执行 Python 夹具测试，并在 Windows PowerShell 下直接运行两个校验脚本。
+CI 会执行 Python 夹具测试，并使用真实文档 reader 校验定位器，同时在 Windows PowerShell 下运行两个校验脚本。
 
 ## 6. 各夹具的预期定位
 
@@ -117,6 +118,7 @@ CI 会执行 Python 夹具测试，并在 Windows PowerShell 下直接运行两�
 
 1. 按命名规范新建文件，内容真实且规模可控（单文件建议 <5 MB）。
 2. 在 `hash-manifest.csv` 追加一行，`sha256_hash` 用 `Get-FileHash -Algorithm SHA256` 实算，不要手填。
-3. 跑 `build-expected.ps1` 生成该夹具的预期基准。
-4. 跑 `verify.ps1`、`verify-expected.ps1` 和 `uv run pytest backend/tests/test_fixture_manifest.py`，确认均通过。
-5. 提交 Git，并在群里通知三组：新增了什么夹具、测什么。
+3. 在 `expected/locators.json` 增加格式定位器；risk 增加失败位置和 `expected_outcome`。
+4. 跑 `build-expected.ps1` 生成该夹具的预期基准。
+5. 跑 `verify.ps1`、`verify-expected.ps1`、`test_fixture_manifest.py` 和 `test_fixture_locators.py`，确认均通过。
+6. 提交 Git，并在群里通知三组：新增了什么夹具、测什么。

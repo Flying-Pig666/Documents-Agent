@@ -1,12 +1,41 @@
 {
     "fixture":  "pptx-minimal-v02.pptx",
     "format":  "pptx",
+    "classification":  "normal",
+    "expectedOutcome":  "PARSED",
     "fileSize":  895489,
     "fileSha256":  "b721b780bbb34be50be104bdb1d20725419c682b559905bd4e9e1f5f95de66a0",
+    "locatorSchemaVersion":  1,
     "assertions":  {
                        "slides":  2,
                        "textLength":  70,
                        "textSha256":  "59d4176d92dedd96783017da59e792f475c04c15ea4934a47e327f1fe2e10441",
                        "preview":  "Example Slide With ImageCreated by: Samp"
-                   }
+                   },
+    "locators":  [
+                     {
+                         "kind":  "slide",
+                         "locator":  {
+                                         "slide_index":  0,
+                                         "slide_number":  1,
+                                         "slide_id":  256
+                                     }
+                     },
+                     {
+                         "kind":  "shape",
+                         "locator":  {
+                                         "slide_index":  0,
+                                         "slide_number":  1,
+                                         "slide_id":  256,
+                                         "shape_id":  41
+                                     }
+                     },
+                     {
+                         "kind":  "notes",
+                         "locator":  {
+                                         "slide_number":  1
+                                     },
+                         "text_length":  0
+                     }
+                 ]
 }
