@@ -726,6 +726,32 @@ export interface components {
             depends_on: string[];
         };
         JsonValue: unknown;
+        /**
+         * MessageRole
+         * @enum {string}
+         */
+        MessageRole: "user" | "assistant" | "system_notice";
+        /** MessageSummary */
+        MessageSummary: {
+            /** Content */
+            content: string;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Message Id
+             * Format: uuid
+             */
+            message_id: string;
+            role: components["schemas"]["MessageRole"];
+            /**
+             * Turn Id
+             * Format: uuid
+             */
+            turn_id: string;
+        };
         /** OfficeHealth */
         OfficeHealth: {
             /** Detail */
@@ -1020,6 +1046,8 @@ export interface components {
             finished_at?: string | null;
             /** Jobs */
             jobs?: components["schemas"]["JobSummary"][];
+            /** Messages */
+            messages?: components["schemas"]["MessageSummary"][];
             /** Recent Events */
             recent_events?: components["schemas"]["EventPreview"][];
             /** Result Groups */
