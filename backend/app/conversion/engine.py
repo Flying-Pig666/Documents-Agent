@@ -20,6 +20,7 @@ class ConversionRequest:
     source_path: Path
     output_path: Path
     workspace_root: Path
+    source_paths: tuple[Path, ...] = ()
     arguments: Mapping[str, object] = field(default_factory=dict[str, object])
     source_format: SupportedFormat | None = None
     target_format: SupportedFormat | None = None
@@ -49,11 +50,10 @@ def convert_document(
     office_gate: OfficePdfGate | None = None,
 ) -> ConversionResult:
     active_registry = registry or default_conversion_registry()
+    sources = _all_sources(request)
     source = _require_within(request.workspace_root, request.source_path, "source")
     output = _require_within(request.workspace_root, request.output_path, "output")
-    if not source.is_file():
-        raise FileNotFoundError(source)
-    if output == source:
+    if output in sources:
         raise FileExistsError("conversion output must not replace its source")
     if output.exists():
         raise FileExistsError(output)
@@ -61,10 +61,37 @@ def convert_document(
     source_format = request.resolved_source_format()
     target_format = request.resolved_target_format()
     spec = active_registry.get(source_format, target_format)
-    source_hash = _sha256(source)
+    source_hashes = {path: _sha256(path) for path in sources}
     output.parent.mkdir(parents=True, exist_ok=True)
     try:
         if source_format in {
+            SupportedFormat.TXT,
+            SupportedFormat.MD,
+            SupportedFormat.CSV,
+        } and target_format in {
+            SupportedFormat.DOCX,
+            SupportedFormat.PPTX,
+            SupportedFormat.PDF,
+        }:
+            from app.conversion.compose import compose_text_or_table
+
+            result = compose_text_or_table(request, spec=spec)
+        elif source_format in {
+            SupportedFormat.PNG,
+            SupportedFormat.JPEG,
+            SupportedFormat.WEBP,
+        } and target_format in {
+            SupportedFormat.PNG,
+            SupportedFormat.JPEG,
+            SupportedFormat.WEBP,
+            SupportedFormat.DOCX,
+            SupportedFormat.PPTX,
+            SupportedFormat.PDF,
+        }:
+            from app.conversion.compose import compose_images
+
+            result = compose_images(request, spec=spec)
+        elif source_format in {
             SupportedFormat.CSV,
             SupportedFormat.XLSX,
             SupportedFormat.TXT,
@@ -127,10 +154,25 @@ def convert_document(
     outputs = result.outputs or (output,)
     if not all(path.is_file() for path in outputs):
         raise RuntimeError("conversion did not create its output")
-    if _sha256(source) != source_hash:
+    if _sha256(source) != source_hashes[source] or any(
+        _sha256(path) != source_hashes[path] for path in sources
+    ):
         _remove_output(output, request.workspace_root)
         raise RuntimeError("source changed during conversion")
     return result
+
+
+def _all_sources(request: ConversionRequest) -> tuple[Path, ...]:
+    paths: list[Path] = []
+    seen: set[Path] = set()
+    for candidate in (request.source_path, *request.source_paths):
+        path = _require_within(request.workspace_root, candidate, 'source')
+        if not path.is_file():
+            raise FileNotFoundError(path)
+        if path not in seen:
+            seen.add(path)
+            paths.append(path)
+    return tuple(paths)
 
 
 def _remove_output(path: Path, root: Path) -> None:
