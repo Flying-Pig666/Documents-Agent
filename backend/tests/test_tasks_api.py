@@ -1,11 +1,13 @@
 # pyright: basic
 
+from datetime import UTC, datetime
 from pathlib import Path
 
 from alembic import command
 from alembic.config import Config
 from app.api.main import create_app
 from app.api.schemas.common import OfficeHealth
+from app.infrastructure.db.models.task import Message, Task, TaskTurn
 from app.settings import AppSettings
 from fastapi.testclient import TestClient
 
@@ -26,6 +28,20 @@ def task_test_app(tmp_path: Path):
         settings=settings,
         office_probe=lambda: OfficeHealth(status="unavailable", detail=None),
     )
+
+
+def mark_task_terminal(app, task: dict[str, object]) -> None:
+    now = datetime.now(UTC)
+    with app.state.session_factory() as session:
+        task_row = session.get(Task, str(task["task_id"]))
+        turn = session.get(TaskTurn, str(task["current_turn_id"]))
+        assert task_row is not None
+        assert turn is not None
+        task_row.status = "succeeded"
+        task_row.finished_at = now
+        turn.status = "succeeded"
+        turn.finished_at = now
+        session.commit()
 
 
 def test_create_task_returns_queued_empty_dag_and_persists(
@@ -59,6 +75,39 @@ def test_create_task_returns_queued_empty_dag_and_persists(
     assert get_response.json()["turns"][0]["instruction"] == payload["turns"][0][
         "instruction"
     ]
+
+
+def test_task_detail_exposes_user_and_assistant_messages(
+    tmp_path: Path,
+) -> None:
+    app = task_test_app(tmp_path)
+    with TestClient(app) as client:
+        task = client.post(
+            "/api/v1/tasks",
+            json={"upload_ids": [], "instruction": "读取 notes.txt"},
+        ).json()
+        with app.state.session_factory() as session:
+            session.add(
+                Message(
+                    task_id=task["task_id"],
+                    turn_id=task["current_turn_id"],
+                    role="assistant",
+                    content="读取结果：季度目标已达成。[notes.txt line:1-1]",
+                    metadata_json={"kind": "read_answer"},
+                    created_at=datetime.now(UTC),
+                ),
+            )
+            session.commit()
+
+        response = client.get(f"/api/v1/tasks/{task['task_id']}")
+
+    assert response.status_code == 200
+    messages = response.json()["messages"]
+    assert [(message["role"], message["content"]) for message in messages] == [
+        ("user", "读取 notes.txt"),
+        ("assistant", "读取结果：季度目标已达成。[notes.txt line:1-1]"),
+    ]
+    assert all(message["turn_id"] == task["current_turn_id"] for message in messages)
 
 
 def test_task_creation_consumes_upload_and_moves_file(tmp_path: Path) -> None:
@@ -179,11 +228,13 @@ def test_missing_task_returns_stable_error(tmp_path: Path) -> None:
 
 
 def test_new_turn_is_appended_to_existing_task(tmp_path: Path) -> None:
-    with TestClient(task_test_app(tmp_path)) as client:
+    app = task_test_app(tmp_path)
+    with TestClient(app) as client:
         task = client.post(
             "/api/v1/tasks",
             json={"upload_ids": [], "instruction": "生成周报"},
         ).json()
+        mark_task_terminal(app, task)
         response = client.post(
             f"/api/v1/tasks/{task['task_id']}/turns",
             json={"instruction": "补充风险章节", "base_refs": []},
@@ -194,6 +245,22 @@ def test_new_turn_is_appended_to_existing_task(tmp_path: Path) -> None:
     assert len(payload["turns"]) == 2
     assert payload["turns"][1]["sequence"] == 2
     assert payload["current_turn_id"] == payload["turns"][1]["turn_id"]
+
+
+def test_new_turn_rejects_active_current_turn(tmp_path: Path) -> None:
+    app = task_test_app(tmp_path)
+    with TestClient(app) as client:
+        task = client.post(
+            "/api/v1/tasks",
+            json={"upload_ids": [], "instruction": "生成周报"},
+        ).json()
+        response = client.post(
+            f"/api/v1/tasks/{task['task_id']}/turns",
+            json={"instruction": "补充风险章节", "base_refs": []},
+        )
+
+    assert response.status_code == 409
+    assert response.json()["code"] == "TASK_NOT_READY"
 
 
 def test_consumed_upload_cannot_create_second_task(tmp_path: Path) -> None:
@@ -219,11 +286,13 @@ def test_consumed_upload_cannot_create_second_task(tmp_path: Path) -> None:
 
 
 def test_new_turn_replays_idempotent_request(tmp_path: Path) -> None:
-    with TestClient(task_test_app(tmp_path)) as client:
+    app = task_test_app(tmp_path)
+    with TestClient(app) as client:
         task = client.post(
             "/api/v1/tasks",
             json={"upload_ids": [], "instruction": "生成周报"},
         ).json()
+        mark_task_terminal(app, task)
         body = {"instruction": "补充风险章节", "base_refs": []}
         headers = {"Idempotency-Key": "turn-create-1"}
         first = client.post(
@@ -244,7 +313,8 @@ def test_new_turn_replays_idempotent_request(tmp_path: Path) -> None:
 
 
 def test_turn_rejects_uploaded_file_from_other_task(tmp_path: Path) -> None:
-    with TestClient(task_test_app(tmp_path)) as client:
+    app = task_test_app(tmp_path)
+    with TestClient(app) as client:
         upload = client.post(
             "/api/v1/uploads",
             files={"file": ("notes.txt", b"hello", "text/plain")},
@@ -257,6 +327,7 @@ def test_turn_rejects_uploaded_file_from_other_task(tmp_path: Path) -> None:
             "/api/v1/tasks",
             json={"upload_ids": [], "instruction": "任务二"},
         ).json()
+        mark_task_terminal(app, other_task)
         response = client.post(
             f"/api/v1/tasks/{other_task['task_id']}/turns",
             json={

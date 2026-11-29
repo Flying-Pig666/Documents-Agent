@@ -186,6 +186,14 @@ class TurnSummary(ContractModel):
     finished_at: AwareDatetime | None = None
 
 
+class MessageSummary(ContractModel):
+    message_id: UUID
+    turn_id: UUID
+    role: MessageRole
+    content: str
+    created_at: AwareDatetime
+
+
 class EventPreview(ContractModel):
     event_id: int = Field(ge=1)
     type: str
@@ -209,6 +217,7 @@ class TaskDetail(ContractModel):
     current_turn_id: UUID | None
     aggregate: dict[str, JsonValue]
     turns: list[TurnSummary] = Field(default_factory=list[TurnSummary])
+    messages: list[MessageSummary] = Field(default_factory=list[MessageSummary])
     jobs: list[JobSummary] = Field(default_factory=list[JobSummary])
     uploaded_files: list[UploadedFileSummary] = Field(
         default_factory=list[UploadedFileSummary]

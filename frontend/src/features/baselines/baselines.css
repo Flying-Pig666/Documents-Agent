@@ -76,6 +76,14 @@
   padding-top: 4px;
 }
 
+.turn-composer__header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+}
+
 .turn-composer__title {
   margin: 0;
   font-size: 16px;
