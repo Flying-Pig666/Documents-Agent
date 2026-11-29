@@ -41,6 +41,7 @@ import {
   newTurnDisabledReason,
 } from './features/conversation/turnAvailability';
 import { JobTimeline } from './features/jobs/JobTimeline';
+import { usePreviewStore } from './features/preview/previewStore';
 import { FileDock } from './features/uploads/FileDock';
 import type { UploadItem } from './features/uploads/FileDockItem';
 import { getTaskDetail } from './lib/api/client';
@@ -84,6 +85,8 @@ const EVENT_CONNECTION_LABELS = {
 function WorkspacePage({ taskId }: { taskId?: string }) {
   const activeView = useShellStore((state) => state.activeView);
   const setActiveView = useShellStore((state) => state.setActiveView);
+  const selectArtifact = usePreviewStore((state) => state.selectArtifact);
+  const setPreviewView = usePreviewStore((state) => state.setView);
   const eventConnection = useTaskEvents(taskId);
   const content = VIEW_CONTENT[activeView];
   const [uploadIds, setUploadIds] = useState<string[]>([]);
@@ -176,6 +179,10 @@ function WorkspacePage({ taskId }: { taskId?: string }) {
                 <ConversationPanel
                   taskId={taskId}
                   detail={taskQuery.data}
+                  onViewResults={(artifactId) => {
+                    selectArtifact(artifactId);
+                    setPreviewView('result');
+                  }}
                   dock={
                     listBaselineCandidates(taskQuery.data).length > 0 ? (
                       <TurnComposer

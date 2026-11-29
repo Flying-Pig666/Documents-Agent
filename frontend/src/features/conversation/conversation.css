@@ -33,6 +33,121 @@
   background: var(--color-canvas);
 }
 
+.task-context-bar {
+  display: grid;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--color-border);
+  border-left: 3px solid var(--color-primary);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  min-width: 0;
+}
+
+.task-context-bar__overview {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  min-width: 0;
+}
+
+.task-context-bar__status {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  min-width: 0;
+  font-size: 11px;
+}
+
+.task-context-bar__status strong {
+  font-size: 11.5px;
+  color: var(--color-text);
+  font-variant-numeric: tabular-nums;
+}
+
+.task-context-bar__status > span:last-child,
+.task-context-bar__result-count,
+.task-context-bar__meta,
+.task-context-bar__empty {
+  color: var(--color-text-muted);
+  font-size: 11px;
+}
+
+.task-context-bar__working {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 10px;
+  padding-top: 9px;
+  border-top: 1px dashed var(--color-border);
+  min-width: 0;
+}
+
+.task-context-bar__working-copy {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+
+.task-context-bar__working-copy > strong {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11.5px;
+}
+
+.task-context-bar__title {
+  margin: 0;
+  font-size: 11px;
+  font-weight: 650;
+  color: var(--color-text-muted);
+}
+
+.task-context-bar__meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+}
+
+.task-context-bar__meta .ant-tag {
+  margin-inline-end: 0;
+  font-size: 10px;
+  line-height: 16px;
+}
+
+.task-context-bar__actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.task-context-bar__download-block {
+  display: grid;
+  gap: 4px;
+  justify-items: end;
+  min-width: 0;
+}
+
+.task-context-bar__download-warnings {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 2px;
+  max-width: 260px;
+  color: var(--color-warning);
+  font-size: 10.5px;
+  line-height: 1.55;
+  text-align: right;
+}
+
 .conversation__empty {
   display: grid;
   gap: 4px;
@@ -172,4 +287,22 @@
   margin: 0;
   font-size: 11px;
   color: var(--color-warning);
+}
+
+@media (max-width: 959px) {
+  .task-context-bar__working {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .task-context-bar__actions {
+    justify-content: flex-start;
+  }
+
+  .task-context-bar__download-block {
+    justify-items: start;
+  }
+
+  .task-context-bar__download-warnings {
+    text-align: left;
+  }
 }

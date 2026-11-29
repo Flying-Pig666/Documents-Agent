@@ -6,6 +6,7 @@ import { TASK_EVENT_QUERY_KEYS } from '../../lib/sse/taskEvents';
 import { JobTimeline } from '../jobs/JobTimeline';
 import { InstructionDock } from './InstructionDock';
 import { buildConversationModel } from './messageModel';
+import { TaskContextBar } from './TaskContextBar';
 import {
   canStartNewTurn,
   newTurnDisabledReason,
@@ -20,6 +21,7 @@ export interface ConversationPanelProps {
    * 接入 T42/T44 的基准选择后，由调用方传入 TurnComposer。
    */
   dock?: ReactNode;
+  onViewResults?: (artifactId: string | null) => void;
 }
 
 /**
@@ -30,6 +32,7 @@ export function ConversationPanel({
   taskId,
   detail,
   dock,
+  onViewResults,
 }: ConversationPanelProps) {
   const eventsQuery = useQuery<ExecutionEvent[]>({
     queryKey: TASK_EVENT_QUERY_KEYS.timeline(taskId),
@@ -52,6 +55,11 @@ export function ConversationPanel({
         data-testid="conversation-scroller"
         aria-label="对话与执行进度"
       >
+        <TaskContextBar
+          detail={detail}
+          onViewResults={onViewResults}
+        />
+
         {!hasContent ? (
           <div className="conversation__empty">
             <strong>任务已创建</strong>
