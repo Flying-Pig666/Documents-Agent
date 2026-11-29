@@ -11,6 +11,7 @@ import re
 import struct
 import zipfile
 from pathlib import Path
+from typing import TypedDict, cast
 
 import pytest
 
@@ -60,12 +61,48 @@ def _sample_path(row: dict[str, str]) -> Path:
     return FIXTURE_ROOT / relative
 
 
-def _expected(file_name: str) -> dict[str, object]:
+class TxtAssertions(TypedDict):
+    lines: int
+    textLength: int
+    textSha256: str
+    preview: str
+
+
+class CsvAssertions(TypedDict):
+    dataRows: int
+    columns: int
+    headerNames: str
+    firstRowHash: str
+
+
+class PdfAssertions(TypedDict):
+    pages: int
+    hasTextOperators: bool
+    isEncrypted: bool
+    hasImages: bool
+
+
+class PngAssertions(TypedDict):
+    width: int
+    height: int
+    pixelFormat: str
+
+
+class Snapshot(TypedDict):
+    fixture: str
+    format: str
+    fileSize: int
+    fileSha256: str
+    generatedAt: str
+    assertions: dict[str, object]
+
+
+def _expected(file_name: str) -> Snapshot:
     """读取 expected/ 下的预期结果基准，夹具与基准必须成对存在。"""
     stem = Path(file_name).stem
     path = EXPECTED_ROOT / f"{stem}.expected.json"
     assert path.is_file(), f"缺少预期结果基准：{path.name}"
-    return json.loads(path.read_text(encoding="utf-8"))
+    return cast("Snapshot", json.loads(path.read_text(encoding="utf-8")))
 
 
 def test_manifest_describes_the_complete_fixture_set() -> None:
@@ -99,15 +136,15 @@ def test_every_fixture_has_expected_snapshot() -> None:
 
 def test_text_fixtures_are_utf8_and_match_expected() -> None:
     txt = (SAMPLES_ROOT / "txt-minimal-v01.txt").read_text(encoding="utf-8")
-    snapshot = _expected("txt-minimal-v01.txt")["assertions"]
+    txt_expected = cast("TxtAssertions", _expected("txt-minimal-v01.txt")["assertions"])
     assert txt.strip(), "txt 夹具不能为空"
-    assert snapshot["preview"] in txt, "txt 首行与预期预览不一致"
+    assert txt_expected["preview"] in txt, "txt 首行与预期预览不一致"
 
     csv_text = (SAMPLES_ROOT / "csv-minimal-v01.csv").read_text(encoding="utf-8")
     rows = list(csv.reader(io.StringIO(csv_text), skipinitialspace=True))
-    snapshot = _expected("csv-minimal-v01.csv")["assertions"]
-    assert rows[0] == snapshot["headerNames"].split("|"), "csv 表头与预期不一致"
-    assert len(rows) - 1 == snapshot["dataRows"], "csv 数据行数与预期不一致"
+    csv_expected = cast("CsvAssertions", _expected("csv-minimal-v01.csv")["assertions"])
+    assert rows[0] == csv_expected["headerNames"].split("|"), "csv 表头与预期不一致"
+    assert len(rows) - 1 == csv_expected["dataRows"], "csv 数据行数与预期不一致"
 
 
 @pytest.mark.parametrize(
@@ -138,7 +175,8 @@ def test_pdf_fixture_is_a_single_page_pdf() -> None:
     assert content.startswith(b"%PDF-")
     assert content.rstrip().endswith(b"%%EOF")
     pages = len(re.findall(rb"/Type\s*/Page\b", content))
-    assert pages == _expected("pdf-minimal-v01.pdf")["assertions"]["pages"]
+    pdf_expected = cast("PdfAssertions", _expected("pdf-minimal-v01.pdf")["assertions"])
+    assert pages == pdf_expected["pages"]
 
 
 def test_png_fixture_has_the_declared_dimensions() -> None:
@@ -146,6 +184,6 @@ def test_png_fixture_has_the_declared_dimensions() -> None:
     assert content[:8] == b"\x89PNG\r\n\x1a\n"
     assert content[12:16] == b"IHDR"
     width, height, bit_depth, color_type = struct.unpack(">IIBB", content[16:26])
-    snapshot = _expected("png-minimal-v01.png")["assertions"]
-    assert (width, height) == (snapshot["width"], snapshot["height"])
+    png_expected = cast("PngAssertions", _expected("png-minimal-v01.png")["assertions"])
+    assert (width, height) == (png_expected["width"], png_expected["height"])
     assert (bit_depth, color_type) == (8, 2)

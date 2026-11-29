@@ -4,14 +4,13 @@ import json
 from pathlib import Path
 
 import pytest
-from PIL import Image
-
 from app.api.schemas.uploads import SupportedFormat
 from app.documents.images.probe import (
     ImageInspectionError,
     ImageLimits,
     decode_image,
 )
+from PIL import Image
 
 FIXTURE_ROOT = Path(__file__).resolve().parents[2] / "data" / "fixture"
 EXPECTED_ROOT = FIXTURE_ROOT / "expected"
