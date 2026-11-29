@@ -499,6 +499,8 @@ class WorkerRunner:
                     "code": outcome.error_code or "TOOL_FAILED",
                     "message": outcome.error_message or outcome.summary,
                 }
+            else:
+                row.error_json = None
             append_event(
                 session,
                 task_id=claimed.task_id,

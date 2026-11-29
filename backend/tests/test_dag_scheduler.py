@@ -311,6 +311,93 @@ async def test_successor_inputs_are_frozen_from_the_published_artifact(
 
 
 @pytest.mark.asyncio
+async def test_retry_keeps_successor_input_frozen_to_the_first_published_artifact(
+    tmp_path: Path,
+) -> None:
+    database = prepare_database(tmp_path)
+    _, turn_id, row_ids = seed_turn(
+        database,
+        [
+            JobSpec("generate-1", job_type="generate_from_scratch", artifact_slot="gen"),
+            JobSpec(
+                "convert-1",
+                depends_on=("generate-1",),
+                artifact_inputs=("generate-1",),
+                artifact_slot="pdf",
+            ),
+        ],
+    )
+
+    with database.sessions() as session:
+        generate = session.get(Job, row_ids["generate-1"])
+        assert generate is not None
+        first_artifact = Artifact(
+            task_id=generate.task_id,
+            turn_id=turn_id,
+            job_id=generate.id,
+            kind="result",
+            format="docx",
+            relative_path="tasks/x/artifacts/first.docx",
+            sha256="1" * 64,
+            size_bytes=10,
+            state="published",
+            is_latest_working=False,
+            metadata_json={},
+        )
+        session.add(first_artifact)
+        session.flush()
+        first_artifact_id = first_artifact.id
+        generate.result_artifact_id = first_artifact_id
+        session.commit()
+
+    with database.sessions() as session:
+        materialize_job_inputs(
+            session,
+            job=session.get(Job, row_ids["convert-1"]),  # type: ignore[arg-type]
+            row_ids=plan_job_row_ids(session, turn_id),
+        )
+        session.commit()
+
+    with database.sessions() as session:
+        generate = session.get(Job, row_ids["generate-1"])
+        assert generate is not None
+        second_artifact = Artifact(
+            task_id=generate.task_id,
+            turn_id=turn_id,
+            job_id=generate.id,
+            kind="result",
+            format="docx",
+            relative_path="tasks/x/artifacts/retry.docx",
+            sha256="2" * 64,
+            size_bytes=10,
+            state="published",
+            is_latest_working=False,
+            metadata_json={},
+        )
+        session.add(second_artifact)
+        session.flush()
+        generate.result_artifact_id = second_artifact.id
+        session.commit()
+
+    with database.sessions() as session:
+        result = materialize_job_inputs(
+            session,
+            job=session.get(Job, row_ids["convert-1"]),  # type: ignore[arg-type]
+            row_ids=plan_job_row_ids(session, turn_id),
+        )
+        session.commit()
+        inputs = session.scalars(
+            select(JobInput).where(JobInput.job_id == row_ids["convert-1"]),
+        ).all()
+
+    assert result.ready is True
+    assert result.created_input_ids == ()
+    assert len(inputs) == 1
+    assert inputs[0].input_id == first_artifact_id
+    assert inputs[0].frozen_sha256 == "1" * 64
+
+
+@pytest.mark.asyncio
 async def test_materialisation_blocks_when_the_predecessor_published_nothing(
     tmp_path: Path,
 ) -> None:
@@ -402,6 +489,44 @@ async def test_predecessor_warning_is_inherited_into_successor_inputs(
     assert successor is not None
     assert "TEMPLATE_FALLBACK" in successor.warning_codes_json
     assert inputs[0].metadata_json["inherited_warning_codes"] == ["TEMPLATE_FALLBACK"]
+
+
+@pytest.mark.asyncio
+async def test_dependency_warning_is_inherited_without_an_artifact_input(
+    tmp_path: Path,
+) -> None:
+    database = prepare_database(tmp_path)
+    _, turn_id, row_ids = seed_turn(
+        database,
+        [
+            JobSpec("read-1", job_type="read"),
+            JobSpec(
+                "generate-1",
+                job_type="generate_from_scratch",
+                depends_on=("read-1",),
+                artifact_slot="gen",
+            ),
+        ],
+    )
+    with database.sessions() as session:
+        read = session.get(Job, row_ids["read-1"])
+        assert read is not None
+        read.status = JobStatus.WARNING.value
+        read.warning_codes_json = ["EMPTY_DOCUMENT"]
+        session.commit()
+
+    with database.sessions() as session:
+        result = materialize_job_inputs(
+            session,
+            job=session.get(Job, row_ids["generate-1"]),  # type: ignore[arg-type]
+            row_ids=plan_job_row_ids(session, turn_id),
+        )
+        session.commit()
+        successor = session.get(Job, row_ids["generate-1"])
+
+    assert result.inherited_warning_codes == ("EMPTY_DOCUMENT",)
+    assert successor is not None
+    assert successor.warning_codes_json == ["EMPTY_DOCUMENT"]
 
 
 @pytest.mark.asyncio
