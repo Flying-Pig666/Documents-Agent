@@ -1,0 +1,425 @@
+"""Serialized, budgeted Microsoft Office COM subprocess gate."""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import os
+import shutil
+import subprocess
+import sys
+import threading
+from pathlib import Path
+from typing import Literal, Protocol
+from uuid import uuid4
+
+from app.documents.snapshot import DocumentToolError
+from app.infrastructure.paths import PathForbiddenError, ensure_within
+
+OfficeApplication = Literal["word", "excel", "powerpoint"]
+OfficeOperation = Literal["pdf", "recalculate", "fields"]
+
+_COM_SEMAPHORE = threading.BoundedSemaphore(1)
+_MAX_CAPTURE_CHARS = 4096
+
+
+class OfficeComError(DocumentToolError):
+    """Base error for Office COM execution."""
+
+
+class OfficeUnavailableError(OfficeComError):
+    """Office COM cannot run on this host."""
+
+
+class OfficeComTimeoutError(OfficeComError):
+    """The Office subprocess exceeded its hard timeout."""
+
+
+class OfficeComRunner(Protocol):
+    def run(
+        self,
+        application: OfficeApplication,
+        source: Path,
+        output: Path,
+        operation: OfficeOperation,
+        timeout_seconds: int,
+    ) -> None: ...
+
+
+_POWERSHELL_SCRIPT = r"""
+$ErrorActionPreference = "Stop"
+$source = $env:DOC_AGENT_COM_SOURCE
+$output = $env:DOC_AGENT_COM_OUTPUT
+$application = $env:DOC_AGENT_COM_APPLICATION
+$operation = $env:DOC_AGENT_COM_OPERATION
+
+function Release-ComObject($value) {
+    try {
+        if ($null -ne $value -and [System.Runtime.InteropServices.Marshal]::IsComObject($value)) {
+            [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($value)
+        }
+    } catch {
+        # Best-effort cleanup must not mask the operation result.
+    }
+}
+
+if ($application -eq "word") {
+    $app = $null
+    $doc = $null
+    try {
+        $app = New-Object -ComObject Word.Application
+        $app.Visible = $false
+        $app.DisplayAlerts = 0
+        $doc = $app.Documents.Open($source, $false, $true)
+        if ($operation -eq "pdf") {
+            $doc.Fields.Update()
+            foreach ($toc in $doc.TablesOfContents) { $toc.Update() }
+            $doc.ExportAsFixedFormat($output, 17)
+        } elseif ($operation -eq "fields") {
+            $doc.Fields.Update()
+            foreach ($toc in $doc.TablesOfContents) { $toc.Update() }
+            $doc.SaveAs2($output, 12)
+        } else {
+            throw "Unsupported Word operation"
+        }
+    } finally {
+        if ($null -ne $doc) {
+            try { $doc.Close(0) } catch { }
+        }
+        if ($null -ne $app) {
+            try { $app.Quit() } catch { }
+        }
+        Release-ComObject $doc
+        Release-ComObject $app
+        [GC]::Collect()
+        [GC]::WaitForPendingFinalizers()
+    }
+} elseif ($application -eq "excel") {
+    $app = $null
+    $workbook = $null
+    try {
+        $app = New-Object -ComObject Excel.Application
+        $app.Visible = $false
+        $app.DisplayAlerts = $false
+        $app.EnableEvents = $false
+        $app.AskToUpdateLinks = $false
+        $app.ScreenUpdating = $false
+        $workbook = $app.Workbooks.Open($source, 0, $false)
+        if ($operation -eq "pdf") {
+            $workbook.ExportAsFixedFormat(0, $output)
+        } elseif ($operation -eq "recalculate") {
+            $app.CalculateFullRebuild()
+            $workbook.SaveAs($output, 51)
+        } else {
+            throw "Unsupported Excel operation"
+        }
+    } finally {
+        if ($null -ne $workbook) {
+            try { $workbook.Close($false) } catch { }
+        }
+        if ($null -ne $app) {
+            try { $app.Quit() } catch { }
+        }
+        Release-ComObject $workbook
+        Release-ComObject $app
+        [GC]::Collect()
+        [GC]::WaitForPendingFinalizers()
+    }
+} elseif ($application -eq "powerpoint") {
+    $app = $null
+    $presentation = $null
+    try {
+        $app = New-Object -ComObject PowerPoint.Application
+        $presentation = $app.Presentations.Open($source, $true, $false, $false)
+        if ($operation -eq "pdf") {
+            $presentation.SaveAs($output, 32)
+        } else {
+            throw "Unsupported PowerPoint operation"
+        }
+    } finally {
+        if ($null -ne $presentation) {
+            try { $presentation.Close() } catch { }
+        }
+        if ($null -ne $app) {
+            try { $app.Quit() } catch { }
+        }
+        Release-ComObject $presentation
+        Release-ComObject $app
+        [GC]::Collect()
+        [GC]::WaitForPendingFinalizers()
+    }
+} else {
+    throw "Unsupported Office application"
+}
+"""
+
+
+def _sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as source:
+        for chunk in iter(lambda: source.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _terminate_process_tree(process: subprocess.Popen[str]) -> None:
+    if sys.platform == "win32":
+        subprocess.run(
+            [
+                "taskkill",
+                "/PID",
+                str(process.pid),
+                "/T",
+                "/F",
+            ],
+            capture_output=True,
+            check=False,
+        )
+        return
+    process.kill()
+
+
+class PowerShellComRunner:
+    """Execute a bounded PowerShell COM script in a dedicated process."""
+
+    def run(
+        self,
+        application: OfficeApplication,
+        source: Path,
+        output: Path,
+        operation: OfficeOperation,
+        timeout_seconds: int,
+    ) -> None:
+        executable = shutil.which("powershell.exe") or shutil.which("powershell")
+        if executable is None:
+            raise OfficeUnavailableError(
+                "OFFICE_POWERSHELL_UNAVAILABLE",
+                "PowerShell is required for Office COM execution",
+            )
+        encoded = base64.b64encode(
+            _POWERSHELL_SCRIPT.encode("utf-16le"),
+        ).decode("ascii")
+        environment = os.environ.copy()
+        environment.update(
+            {
+                "DOC_AGENT_COM_SOURCE": str(source),
+                "DOC_AGENT_COM_OUTPUT": str(output),
+                "DOC_AGENT_COM_APPLICATION": application,
+                "DOC_AGENT_COM_OPERATION": operation,
+            },
+        )
+        creation_flags = (
+            subprocess.CREATE_NEW_PROCESS_GROUP
+            if sys.platform == "win32"
+            else 0
+        )
+        process = subprocess.Popen(
+            [
+                executable,
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-EncodedCommand",
+                encoded,
+            ],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env=environment,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            creationflags=creation_flags,
+        )
+        try:
+            stdout, stderr = process.communicate(timeout=timeout_seconds)
+        except subprocess.TimeoutExpired as exc:
+            _terminate_process_tree(process)
+            process.communicate(timeout=5)
+            raise OfficeComTimeoutError(
+                "OFFICE_TIMEOUT",
+                f"Office {application} operation exceeded {timeout_seconds} seconds",
+            ) from exc
+        if process.returncode != 0:
+            del stdout
+            detail = (stderr or "")[-_MAX_CAPTURE_CHARS:].strip()
+            raise OfficeComError(
+                "OFFICE_COM_FAILED",
+                f"Office {application} operation failed"
+                + (f": {detail}" if detail else ""),
+            )
+
+
+class OfficeComGate:
+    """Only one Office COM operation may run at a time."""
+
+    def __init__(
+        self,
+        *,
+        timeout_seconds: int,
+        runner: OfficeComRunner | None = None,
+        platform: str | None = None,
+    ) -> None:
+        if timeout_seconds <= 0:
+            raise ValueError("timeout_seconds must be positive")
+        self._timeout_seconds = timeout_seconds
+        self._runner = runner or PowerShellComRunner()
+        self._platform = platform or sys.platform
+
+    def render_word_to_pdf(
+        self,
+        source_path: str | Path,
+        output_path: str | Path,
+        workspace_root: str | Path,
+    ) -> Path:
+        return self._execute(
+            "word",
+            "pdf",
+            source_path,
+            output_path,
+            workspace_root,
+            ".docx",
+            ".pdf",
+        )
+
+    def update_word_fields(
+        self,
+        source_path: str | Path,
+        output_path: str | Path,
+        workspace_root: str | Path,
+    ) -> Path:
+        return self._execute(
+            "word",
+            "fields",
+            source_path,
+            output_path,
+            workspace_root,
+            ".docx",
+            ".docx",
+        )
+
+    def render_excel_to_pdf(
+        self,
+        source_path: str | Path,
+        output_path: str | Path,
+        workspace_root: str | Path,
+    ) -> Path:
+        return self._execute(
+            "excel",
+            "pdf",
+            source_path,
+            output_path,
+            workspace_root,
+            ".xlsx",
+            ".pdf",
+        )
+
+    def recalculate_excel(
+        self,
+        source_path: str | Path,
+        output_path: str | Path,
+        workspace_root: str | Path,
+    ) -> Path:
+        return self._execute(
+            "excel",
+            "recalculate",
+            source_path,
+            output_path,
+            workspace_root,
+            ".xlsx",
+            ".xlsx",
+        )
+
+    def render_powerpoint_to_pdf(
+        self,
+        source_path: str | Path,
+        output_path: str | Path,
+        workspace_root: str | Path,
+    ) -> Path:
+        return self._execute(
+            "powerpoint",
+            "pdf",
+            source_path,
+            output_path,
+            workspace_root,
+            ".pptx",
+            ".pdf",
+        )
+
+    def _execute(
+        self,
+        application: OfficeApplication,
+        operation: OfficeOperation,
+        source_path: str | Path,
+        output_path: str | Path,
+        workspace_root: str | Path,
+        source_suffix: str,
+        output_suffix: str,
+    ) -> Path:
+        if self._platform != "win32":
+            raise OfficeUnavailableError(
+                "OFFICE_UNSUPPORTED_PLATFORM",
+                "Office COM is only supported on Windows",
+            )
+        root = Path(workspace_root).expanduser().resolve()
+        try:
+            source = ensure_within(root, Path(source_path))
+            output = ensure_within(root, Path(output_path))
+        except PathForbiddenError as exc:
+            raise OfficeComError("PATH_FORBIDDEN", str(exc)) from exc
+        if source == output:
+            raise OfficeComError(
+                "OUTPUT_OVERWRITES_SOURCE",
+                "Office output must be a new file",
+            )
+        if not source.is_file():
+            raise OfficeComError("FILE_NOT_FOUND", "Office source file does not exist")
+        if source.suffix.lower() != source_suffix:
+            raise OfficeComError(
+                "UNSUPPORTED_FORMAT",
+                f"Expected a {source_suffix} source file",
+            )
+        if output.suffix.lower() != output_suffix:
+            raise OfficeComError(
+                "UNSUPPORTED_FORMAT",
+                f"Expected a {output_suffix} output file",
+            )
+        if output.exists():
+            raise ValueError("Office output already exists")
+
+        source_hash = _sha256(source)
+        output.parent.mkdir(parents=True, exist_ok=True)
+        temporary = output.with_name(
+            f".{output.name}.{uuid4().hex}.partial{output.suffix}",
+        )
+        try:
+            with _COM_SEMAPHORE:
+                self._runner.run(
+                    application,
+                    source,
+                    temporary,
+                    operation,
+                    self._timeout_seconds,
+                )
+            if not temporary.is_file() or temporary.stat().st_size == 0:
+                raise OfficeComError(
+                    "OFFICE_OUTPUT_MISSING",
+                    "Office did not produce a usable output file",
+                )
+            if _sha256(source) != source_hash:
+                raise OfficeComError(
+                    "SOURCE_CHANGED",
+                    "Office source changed during processing",
+                )
+            os.replace(temporary, output)
+        except (OfficeComError, ValueError):
+            raise
+        except Exception as exc:
+            raise OfficeComError(
+                "OFFICE_COM_FAILED",
+                f"Office {application} operation failed: {exc}",
+            ) from exc
+        finally:
+            if temporary.exists():
+                temporary.unlink()
+        return output

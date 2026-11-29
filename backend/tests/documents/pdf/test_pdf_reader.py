@@ -1,11 +1,13 @@
+# pyright: reportMissingTypeStubs=false, reportAttributeAccessIssue=false, reportOptionalMemberAccess=false, reportGeneralTypeIssues=false, reportArgumentType=false, reportUnknownMemberType=false, reportUnknownVariableType=false, reportUnknownArgumentType=false
 from __future__ import annotations
 
 import hashlib
 from pathlib import Path
 
 import pymupdf
+import pytest
 
-from backend.app.documents.pdf.reader import read_pdf_snapshot
+from backend.app.documents.pdf.reader import PdfReadError, read_pdf_snapshot
 
 
 def _make_two_page_pdf(path: Path) -> None:
@@ -44,4 +46,18 @@ def test_pdf_snapshot_orders_blocks_with_page_coordinates_and_stable_hash(
         block for block in snapshot.blocks if block.locator["page_number"] == 2
     ]
     assert [block.text for block in second_page] == ["Page two"]
+
+
+def test_pdf_reader_rejects_documents_above_page_limit(tmp_path: Path) -> None:
+    path = tmp_path / "too-many-pages.pdf"
+    document = pymupdf.open()
+    for _ in range(201):
+        document.new_page(width=100, height=100)
+    document.save(path)
+    document.close()
+
+    with pytest.raises(PdfReadError) as error:
+        read_pdf_snapshot(path)
+
+    assert error.value.code == "PDF_PAGE_LIMIT"
 

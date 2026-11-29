@@ -1,0 +1,469 @@
+# pyright: reportMissingTypeStubs=false, reportUnknownMemberType=false, reportUnknownVariableType=false, reportUnknownArgumentType=false, reportUnknownParameterType=false, reportAttributeAccessIssue=false, reportGeneralTypeIssues=false, reportOptionalMemberAccess=false, reportPrivateUsage=false
+"""Controlled PowerPoint text, shape, slide, note, and theme operations."""
+
+from __future__ import annotations
+
+import hashlib
+import os
+import tempfile
+from pathlib import Path
+from typing import Any, Literal
+
+from PIL import Image
+from pptx import Presentation
+from pptx.enum.text import PP_ALIGN
+from pptx.shapes.base import BaseShape
+from pptx.shapes.group import GroupShape
+from pptx.util import Pt
+from pydantic import BaseModel, ConfigDict, Field
+
+from app.documents.ppt.reader import read_powerpoint_snapshot
+from app.documents.snapshot import DocumentToolError
+from app.infrastructure.paths import PathForbiddenError, ensure_within
+
+PowerPointOperationName = Literal[
+    "replace_shape_text",
+    "format_shape",
+    "move_shape",
+    "align_shape",
+    "add_picture",
+    "set_notes",
+    "add_slide",
+    "delete_shape",
+    "delete_slide",
+    "reorder_slides",
+    "set_theme_font",
+]
+PowerPointAlignment = Literal["left", "center", "right"]
+_ALIGNMENTS = {
+    "left": PP_ALIGN.LEFT,
+    "center": PP_ALIGN.CENTER,
+    "right": PP_ALIGN.RIGHT,
+}
+
+
+class PowerPointEditError(DocumentToolError):
+    """Raised when a PPTX operation cannot be completed safely."""
+
+
+class PowerPointEditOperation(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    operation: PowerPointOperationName
+    slide_index: int | None = Field(default=None, ge=0)
+    shape_id: int | None = Field(default=None, ge=1)
+    text: str | None = None
+    font_name: str | None = None
+    font_size_pt: float | None = Field(default=None, gt=0, le=400)
+    bold: bool | None = None
+    italic: bool | None = None
+    alignment: PowerPointAlignment | None = None
+    left: int | None = Field(default=None, ge=0)
+    top: int | None = Field(default=None, ge=0)
+    width: int | None = Field(default=None, gt=0)
+    height: int | None = Field(default=None, gt=0)
+    image_path: str | None = None
+    layout_index: int | None = Field(default=None, ge=0)
+    slide_order: list[int] = Field(default_factory=list[int])
+
+
+class PowerPointEditPlan(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    operations: list[PowerPointEditOperation] = Field(min_length=1, max_length=100)
+
+
+class PowerPointEditResult(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    output_hash: str
+    change_count: int
+    warnings: list[str] = Field(default_factory=list[str])
+
+
+def _sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as source:
+        for chunk in iter(lambda: source.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _resolve_paths(
+    source_path: str | Path,
+    output_path: str | Path,
+    workspace_root: str | Path,
+) -> tuple[Path, Path]:
+    root = Path(workspace_root).expanduser().resolve()
+    try:
+        source = ensure_within(root, Path(source_path))
+        output = ensure_within(root, Path(output_path))
+    except PathForbiddenError as exc:
+        raise PowerPointEditError("PATH_FORBIDDEN", str(exc)) from exc
+    if source == output:
+        raise PowerPointEditError(
+            "OUTPUT_OVERWRITES_SOURCE",
+            "PowerPoint output must be a new file",
+        )
+    if source.suffix.lower() != ".pptx" or output.suffix.lower() != ".pptx":
+        raise PowerPointEditError(
+            "UNSUPPORTED_FORMAT",
+            "PowerPoint edits require .pptx files",
+        )
+    if not source.is_file():
+        raise PowerPointEditError("FILE_NOT_FOUND", "Source PPTX does not exist")
+    if output.exists():
+        raise PowerPointEditError("OUTPUT_EXISTS", "Output already exists")
+    return source, output
+
+
+def _slide(presentation: Presentation, index: int | None) -> Any:
+    if index is None:
+        raise PowerPointEditError(
+            "INVALID_OPERATION",
+            "Operation requires slide_index",
+        )
+    try:
+        return presentation.slides[index]
+    except IndexError as exc:
+        raise PowerPointEditError(
+            "SLIDE_NOT_FOUND",
+            f"Slide index is out of range: {index}",
+        ) from exc
+
+
+def _find_shape(shapes: Any, shape_id: int) -> BaseShape | None:
+    for shape in shapes:
+        if int(shape.shape_id) == shape_id:
+            return shape
+        if isinstance(shape, GroupShape):
+            found = _find_shape(shape.shapes, shape_id)
+            if found is not None:
+                return found
+    return None
+
+
+def _shape(
+    slide: Any,
+    shape_id: int | None,
+) -> BaseShape:
+    if shape_id is None:
+        raise PowerPointEditError(
+            "INVALID_OPERATION",
+            "Operation requires shape_id",
+        )
+    found = _find_shape(slide.shapes, shape_id)
+    if found is None:
+        raise PowerPointEditError(
+            "SHAPE_NOT_FOUND",
+            f"Shape does not exist on slide: {shape_id}",
+        )
+    return found
+
+
+def _replace_shape_text(operation: PowerPointEditOperation, slide: Any) -> None:
+    if operation.text is None:
+        raise PowerPointEditError(
+            "INVALID_OPERATION",
+            "replace_shape_text requires text",
+        )
+    shape = _shape(slide, operation.shape_id)
+    if not getattr(shape, "has_text_frame", False):
+        raise PowerPointEditError(
+            "SHAPE_NOT_TEXT",
+            "The selected shape has no text frame",
+        )
+    shape.text_frame.text = operation.text
+
+
+def _run_fonts(shape: BaseShape) -> list[Any]:
+    if getattr(shape, "has_text_frame", False):
+        return [
+            run
+            for paragraph in shape.text_frame.paragraphs
+            for run in paragraph.runs
+        ]
+    if getattr(shape, "has_table", False):
+        return [
+            run
+            for row in shape.table.rows
+            for cell in row.cells
+            for paragraph in cell.text_frame.paragraphs
+            for run in paragraph.runs
+        ]
+    return []
+
+
+def _apply_fonts(operation: PowerPointEditOperation, shape: BaseShape) -> None:
+    for run in _run_fonts(shape):
+        if operation.font_name is not None:
+            run.font.name = operation.font_name
+        if operation.font_size_pt is not None:
+            run.font.size = Pt(operation.font_size_pt)
+        if operation.bold is not None:
+            run.font.bold = operation.bold
+        if operation.italic is not None:
+            run.font.italic = operation.italic
+
+
+def _format_shape(operation: PowerPointEditOperation, slide: Any) -> None:
+    shape = _shape(slide, operation.shape_id)
+    if not getattr(shape, "has_text_frame", False):
+        raise PowerPointEditError(
+            "SHAPE_NOT_TEXT",
+            "The selected shape has no text frame",
+        )
+    _apply_fonts(operation, shape)
+    if operation.alignment is not None:
+        for paragraph in shape.text_frame.paragraphs:
+            paragraph.alignment = _ALIGNMENTS[operation.alignment]
+
+
+def _geometry(operation: PowerPointEditOperation) -> dict[str, int]:
+    values: dict[str, int] = {}
+    for name in ("left", "top", "width", "height"):
+        value = getattr(operation, name)
+        if value is not None:
+            values[name] = int(value)
+    if not values:
+        raise PowerPointEditError(
+            "INVALID_OPERATION",
+            "Geometry operation requires at least one dimension",
+        )
+    return values
+
+
+def _align_shape(
+    operation: PowerPointEditOperation,
+    slide: Any,
+    presentation: Presentation,
+) -> None:
+    if operation.alignment is None:
+        raise PowerPointEditError(
+            "INVALID_OPERATION",
+            "align_shape requires alignment",
+        )
+    shape = _shape(slide, operation.shape_id)
+    if operation.alignment == "left":
+        shape.left = 0
+    elif operation.alignment == "center":
+        shape.left = int((presentation.slide_width - shape.width) / 2)
+    else:
+        shape.left = int(presentation.slide_width - shape.width)
+
+
+def _add_picture(
+    operation: PowerPointEditOperation,
+    slide: Any,
+    workspace_root: Path,
+) -> None:
+    if operation.image_path is None:
+        raise PowerPointEditError(
+            "INVALID_OPERATION",
+            "add_picture requires image_path",
+        )
+    try:
+        image_path = ensure_within(workspace_root, Path(operation.image_path))
+    except PathForbiddenError as exc:
+        raise PowerPointEditError("PATH_FORBIDDEN", str(exc)) from exc
+    if not image_path.is_file():
+        raise PowerPointEditError("IMAGE_NOT_FOUND", "Picture does not exist")
+    try:
+        with Image.open(image_path) as image:
+            image.verify()
+    except Exception as exc:
+        raise PowerPointEditError(
+            "IMAGE_INVALID",
+            "Picture cannot be decoded",
+        ) from exc
+    geometry = _geometry(operation)
+    slide.shapes.add_picture(
+        str(image_path),
+        geometry.get("left", 0),
+        geometry.get("top", 0),
+        width=geometry.get("width"),
+        height=geometry.get("height"),
+    )
+
+
+def _delete_shape(operation: PowerPointEditOperation, slide: Any) -> None:
+    shape = _shape(slide, operation.shape_id)
+    element = shape._element
+    element.getparent().remove(element)
+
+
+def _add_slide(
+    operation: PowerPointEditOperation,
+    presentation: Presentation,
+) -> None:
+    layout_index = operation.layout_index
+    if layout_index is None:
+        raise PowerPointEditError(
+            "INVALID_OPERATION",
+            "add_slide requires layout_index",
+        )
+    try:
+        layout = presentation.slide_layouts[layout_index]
+    except IndexError as exc:
+        raise PowerPointEditError(
+            "LAYOUT_NOT_FOUND",
+            "Slide layout index is out of range",
+        ) from exc
+    added = presentation.slides.add_slide(layout)
+    if operation.text:
+        if added.shapes.title is not None:
+            added.shapes.title.text = operation.text
+        else:
+            box = added.shapes.add_textbox(500000, 400000, 6000000, 900000)
+            box.text_frame.text = operation.text
+
+
+def _delete_slide(operation: PowerPointEditOperation, presentation: Presentation) -> None:
+    slide = _slide(presentation, operation.slide_index)
+    slide_id_list = presentation.slides._sldIdLst
+    slide_id_element = next(
+        element for element in slide_id_list if int(element.id) == int(slide.slide_id)
+    )
+    presentation.part.drop_rel(slide_id_element.rId)
+    slide_id_list.remove(slide_id_element)
+
+
+def _reorder_slides(
+    operation: PowerPointEditOperation,
+    presentation: Presentation,
+) -> None:
+    order = operation.slide_order
+    slides = presentation.slides
+    if sorted(order) != list(range(len(slides))):
+        raise PowerPointEditError(
+            "INVALID_OPERATION",
+            "slide_order must contain every slide index exactly once",
+        )
+    slide_id_list = slides._sldIdLst
+    elements = list(slide_id_list)
+    for element in elements:
+        slide_id_list.remove(element)
+    for index in order:
+        slide_id_list.append(elements[index])
+
+
+def _set_theme_font(
+    operation: PowerPointEditOperation,
+    presentation: Presentation,
+) -> None:
+    if operation.font_name is None:
+        raise PowerPointEditError(
+            "INVALID_OPERATION",
+            "set_theme_font requires font_name",
+        )
+    for slide in presentation.slides:
+        for shape in slide.shapes:
+            for run in _run_fonts(shape):
+                run.font.name = operation.font_name
+
+
+def edit_powerpoint_document(
+    source_path: str | Path,
+    output_path: str | Path,
+    *,
+    workspace_root: str | Path,
+    plan: PowerPointEditPlan,
+) -> PowerPointEditResult:
+    """Apply validated PPTX operations to a new, re-openable presentation."""
+    source, output = _resolve_paths(source_path, output_path, workspace_root)
+    root = Path(workspace_root).expanduser().resolve()
+    source_hash = _sha256(source)
+    temporary: Path | None = None
+    try:
+        presentation = Presentation(str(source))
+        for operation in plan.operations:
+            if operation.operation == "replace_shape_text":
+                _replace_shape_text(
+                    operation,
+                    _slide(presentation, operation.slide_index),
+                )
+            elif operation.operation == "format_shape":
+                _format_shape(
+                    operation,
+                    _slide(presentation, operation.slide_index),
+                )
+            elif operation.operation == "move_shape":
+                shape = _shape(
+                    _slide(presentation, operation.slide_index),
+                    operation.shape_id,
+                )
+                for name, value in _geometry(operation).items():
+                    setattr(shape, name, value)
+            elif operation.operation == "align_shape":
+                _align_shape(
+                    operation,
+                    _slide(presentation, operation.slide_index),
+                    presentation,
+                )
+            elif operation.operation == "add_picture":
+                _add_picture(
+                    operation,
+                    _slide(presentation, operation.slide_index),
+                    root,
+                )
+            elif operation.operation == "set_notes":
+                if operation.text is None:
+                    raise PowerPointEditError(
+                        "INVALID_OPERATION",
+                        "set_notes requires text",
+                    )
+                _slide(presentation, operation.slide_index).notes_slide.notes_text_frame.text = (
+                    operation.text
+                )
+            elif operation.operation == "add_slide":
+                _add_slide(operation, presentation)
+            elif operation.operation == "delete_shape":
+                _delete_shape(
+                    operation,
+                    _slide(presentation, operation.slide_index),
+                )
+            elif operation.operation == "delete_slide":
+                _delete_slide(operation, presentation)
+            elif operation.operation == "reorder_slides":
+                _reorder_slides(operation, presentation)
+            elif operation.operation == "set_theme_font":
+                _set_theme_font(operation, presentation)
+
+        output.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(
+            prefix=".ppt-edit-",
+            suffix=".pptx",
+            dir=output.parent,
+            delete=False,
+        ) as handle:
+            temporary = Path(handle.name)
+        presentation.save(str(temporary))
+        verification = Presentation(str(temporary))
+        len(verification.slides)
+        os.replace(temporary, output)
+        temporary = None
+    except PowerPointEditError:
+        raise
+    except Exception as exc:
+        raise PowerPointEditError(
+            "PPTX_EDIT_FAILED",
+            f"PPTX editing failed: {exc}",
+        ) from exc
+    finally:
+        if temporary is not None and temporary.exists():
+            temporary.unlink()
+
+    if _sha256(source) != source_hash:
+        if output.exists():
+            output.unlink()
+        raise PowerPointEditError(
+            "SOURCE_CHANGED",
+            "Source PPTX changed during editing",
+        )
+
+    snapshot = read_powerpoint_snapshot(output)
+    return PowerPointEditResult(
+        output_hash=_sha256(output),
+        change_count=len(plan.operations),
+        warnings=snapshot.warnings,
+    )

@@ -12,11 +12,13 @@ from app.api.routes.task_events import router as task_events_router
 from app.api.routes.tasks import router as tasks_router
 from app.api.routes.uploads import router as uploads_router
 from app.api.schemas.common import OfficeHealth
+from app.application.preview import OfficePreviewRenderer
 from app.infrastructure.db.engine import create_engine_for_path
 from app.infrastructure.db.migrations import check_database_migrations
 from app.infrastructure.db.session import create_session_factory
 from app.infrastructure.events.broker import EventBroker
 from app.infrastructure.observability import configure_logging
+from app.infrastructure.office.gate import OfficeComGate
 from app.infrastructure.office.status import detect_office_status
 from app.settings import AppSettings
 
@@ -30,6 +32,7 @@ def create_app(
     *,
     settings: AppSettings | None = None,
     office_probe: Callable[[], OfficeHealth] | None = None,
+    office_gate: OfficePreviewRenderer | None = None,
 ) -> FastAPI:
     resolved_settings = settings or AppSettings.from_env()
     configure_logging(resolved_settings.log_level)
@@ -40,6 +43,9 @@ def create_app(
         poll_interval_seconds=0.25,
     )
     probe = office_probe or _default_office_probe
+    preview_gate = office_gate or OfficeComGate(
+        timeout_seconds=resolved_settings.office_render_timeout_seconds,
+    )
 
     @asynccontextmanager
     async def lifespan(application: FastAPI):
@@ -71,6 +77,7 @@ def create_app(
     application.state.database_engine = engine
     application.state.session_factory = session_factory
     application.state.event_broker = event_broker
+    application.state.office_gate = preview_gate
     install_exception_handlers(application)
     application.include_router(health_router)
     application.include_router(tasks_router)
