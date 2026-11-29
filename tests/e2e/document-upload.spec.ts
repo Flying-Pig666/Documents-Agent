@@ -76,3 +76,60 @@ test('rejects a malformed DOCX before task creation', async ({ page }) => {
   await expect(dialog).toBeVisible();
   await expect(dialog.getByText('将带入')).toHaveCount(0);
 });
+
+test('T25 runs TXT and CSV read through SSE to answer and previews', async ({
+  page,
+}) => {
+  const fixtures = ['txt-minimal-v02.txt', 'csv-minimal-v02.csv'];
+  await page.goto('/tasks');
+
+  await page.getByTestId('file-upload-input').setInputFiles(
+    fixtures.map((name) => path.join(SAMPLE_DIR, name)),
+  );
+  await expect(page.getByText('预检通过', { exact: true })).toHaveCount(
+    fixtures.length,
+  );
+
+  const sseResponse = page.waitForResponse(
+    (response) =>
+      response.url().includes('/events')
+      && response.status() === 200
+      && response.headers()['content-type']?.includes('text/event-stream') === true,
+    { timeout: 30_000 },
+  );
+
+  await page.getByRole('button', { name: '新建任务' }).click();
+  await page
+    .getByLabel('任务指令')
+    .fill('读取 TXT 和 CSV，并给出带来源定位的回答。');
+  await page.getByRole('button', { name: '创建任务' }).click();
+
+  await expect(page).toHaveURL(/\/tasks\/[0-9a-f-]{36}$/);
+  await sseResponse;
+  await expect(page.getByText('实时同步', { exact: true })).toBeVisible();
+  await expect(
+    page.locator('.task-header-status').getByLabel('状态：已完成'),
+  ).toBeVisible({ timeout: 30_000 });
+
+  await expect(page.getByText(/\[txt-minimal-v02\.txt line:1-\d+\]/)).toBeVisible();
+  await expect(page.getByText(/\[csv-minimal-v02\.csv line:1-\d+\]/)).toBeVisible();
+  await expect(page.getByText(/Aeque enim contingit/)).toBeVisible();
+  await expect(page.getByText(/Adam Donachie/)).toBeVisible();
+
+  await page.getByText('原稿', { exact: true }).click();
+  await page
+    .getByRole('listitem')
+    .filter({ hasText: 'txt-minimal-v02.txt' })
+    .getByRole('button', { name: /预览/ })
+    .click();
+  await expect(page.getByTestId('text-preview')).toContainText(
+    'Aeque enim contingit',
+  );
+
+  await page
+    .getByRole('listitem')
+    .filter({ hasText: 'csv-minimal-v02.csv' })
+    .getByRole('button', { name: /预览/ })
+    .click();
+  await expect(page.getByTestId('table-preview')).toContainText('Adam Donachie');
+});

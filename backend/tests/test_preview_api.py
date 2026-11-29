@@ -198,3 +198,65 @@ def test_preview_page_openapi_documents_json_and_image_responses(tmp_path: Path)
             "type": "string",
             "format": "binary",
         }
+
+
+def test_uploaded_text_and_csv_originals_have_preview_manifests(
+    tmp_path: Path,
+) -> None:
+    app = preview_test_app(tmp_path)
+    with TestClient(app) as client:
+        text_upload = client.post(
+            "/api/v1/uploads",
+            files={"file": ("notes.txt", b"First line\nSecond line\n", "text/plain")},
+        ).json()
+        csv_upload = client.post(
+            "/api/v1/uploads",
+            files={
+                "file": (
+                    "sales.csv",
+                    b"name,amount\nEast,10\nWest,20\n",
+                    "text/csv",
+                )
+            },
+        ).json()
+        task = client.post(
+            "/api/v1/tasks",
+            json={
+                "upload_ids": [text_upload["upload_id"], csv_upload["upload_id"]],
+                "instruction": "读取原稿并给出预览",
+            },
+        ).json()
+        files = {
+            item["original_name"]: item["upload_id"]
+            for item in client.get(
+                f"/api/v1/tasks/{task['task_id']}",
+            ).json()["uploaded_files"]
+        }
+
+        text_manifest = client.get(
+            f"/api/v1/tasks/{task['task_id']}/uploads/"
+            f"{files['notes.txt']}/preview",
+        )
+        csv_manifest = client.get(
+            f"/api/v1/tasks/{task['task_id']}/uploads/"
+            f"{files['sales.csv']}/preview",
+        )
+        csv_page = client.get(
+            f"/api/v1/tasks/{task['task_id']}/uploads/"
+            f"{files['sales.csv']}/preview/pages/1",
+        )
+
+    assert text_manifest.status_code == 200
+    text_payload = text_manifest.json()
+    assert text_payload["kind"] == "text"
+    assert text_payload["artifact_id"] == files["notes.txt"]
+    assert "First line" in text_payload["text_blocks"][0]["text"]
+
+    assert csv_manifest.status_code == 200
+    csv_payload = csv_manifest.json()
+    assert csv_payload["kind"] == "table"
+    assert csv_payload["artifact_id"] == files["sales.csv"]
+    assert csv_payload["table"]["rows"] == [["East", "10"], ["West", "20"]]
+
+    assert csv_page.status_code == 200
+    assert csv_page.json()["rows"] == [["East", "10"], ["West", "20"]]

@@ -3,6 +3,9 @@ import { describe, expect, it } from 'vitest';
 import { ARTIFACT_ROUTES } from './artifactRoutes';
 import {
   loadPreviewManifest,
+  loadOriginalPreviewManifest,
+  loadOriginalPreviewTablePage,
+  originalPreviewPageImageUrl,
   loadPreviewTablePage,
   normalizeManifest,
   previewFailureFromStatus,
@@ -12,6 +15,7 @@ import {
 } from './previewApi';
 
 const ARTIFACT_ID = '9c9b7f3e-1f4d-4c55-9d28-2a6b5c4d3e2f';
+const TASK_ID = '65857b5d-b6e9-4f58-9c85-6f16a9954bf2';
 
 describe('预览接口只接受 UUID，且路径只由 ARTIFACT_ROUTES 生成（T24）', () => {
   it('非 UUID 标识在本地被拒绝，不会发出请求', async () => {
@@ -36,9 +40,31 @@ describe('预览接口只接受 UUID，且路径只由 ARTIFACT_ROUTES 生成（
       `/api/v1/result-groups/${ARTIFACT_ID}/download`,
     );
     expect(ARTIFACT_ROUTES.taskArchive(ARTIFACT_ID)).toBe(`/api/v1/tasks/${ARTIFACT_ID}/archive`);
+    expect(ARTIFACT_ROUTES.originalPreview(TASK_ID, ARTIFACT_ID)).toBe(
+      `/api/v1/tasks/${TASK_ID}/uploads/${ARTIFACT_ID}/preview`,
+    );
+    expect(ARTIFACT_ROUTES.originalPreviewPage(TASK_ID, ARTIFACT_ID, 2, 'Sheet 1')).toBe(
+      `/api/v1/tasks/${TASK_ID}/uploads/${ARTIFACT_ID}/preview/pages/2?sheet=Sheet%201`,
+    );
+    expect(originalPreviewPageImageUrl(TASK_ID, ARTIFACT_ID, 3)).toBe(
+      `/api/v1/tasks/${TASK_ID}/uploads/${ARTIFACT_ID}/preview/pages/3`,
+    );
     expect(previewPageImageUrl(ARTIFACT_ID, 2)).toBe(
       `/api/v1/artifacts/${ARTIFACT_ID}/preview/pages/2`,
     );
+  });
+
+  it('原稿预览同样只接受 UUID', async () => {
+    await expect(
+      loadOriginalPreviewManifest('../../tasks', ARTIFACT_ID),
+    ).rejects.toMatchObject({
+      failure: { reason: 'invalid_artifact_id' },
+    });
+    await expect(
+      loadOriginalPreviewTablePage(TASK_ID, '../secret', 1),
+    ).rejects.toMatchObject({
+      failure: { reason: 'invalid_artifact_id' },
+    });
   });
 });
 

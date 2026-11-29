@@ -30,6 +30,23 @@ export const ARTIFACT_ROUTES = {
       ? base
       : `${base}?sheet=${encodeURIComponent(sheet)}`;
   },
+  /** 任务内只读原稿预览：task UUID + upload UUID，不接受路径或文件名 */
+  originalPreview: (taskId: string, uploadId: string): string =>
+    `${API_BASE}/tasks/${enc(taskId)}/uploads/${enc(uploadId)}/preview`,
+  originalPreviewPage: (
+    taskId: string,
+    uploadId: string,
+    page: number,
+    sheet?: string | null,
+  ): string => {
+    const pageNumber = Math.max(1, Math.trunc(Number.isFinite(page) ? page : 1));
+    const base =
+      `${API_BASE}/tasks/${enc(taskId)}/uploads/${enc(uploadId)}`
+      + `/preview/pages/${pageNumber}`;
+    return sheet === undefined || sheet === null || sheet === ''
+      ? base
+      : `${base}?sheet=${encodeURIComponent(sheet)}`;
+  },
   /** 多文件逻辑结果集 ZIP（内含 manifest.json） */
   resultGroupDownload: (resultGroupId: string): string =>
     `${API_BASE}/result-groups/${enc(resultGroupId)}/download`,

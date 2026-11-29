@@ -52,8 +52,9 @@ function Notice({
 
 export interface OriginalPaneProps {
   model: TaskResultModel;
-  activeArtifactId: string | null;
-  onPreview: (artifactId: string) => void;
+  activeOriginalId: string | null;
+  onPreview: (uploadId: string) => void;
+  onPreviewArtifact: (artifactId: string) => void;
 }
 
 /**
@@ -63,7 +64,12 @@ export interface OriginalPaneProps {
  * `uploaded_files` 的形式出现，还没有对应的预览产物，因此这里展示原稿事实信息
  * 并明确提示契约缺口，而不是伪造一个原稿预览。
  */
-function OriginalPane({ model, activeArtifactId, onPreview }: OriginalPaneProps) {
+function OriginalPane({
+  model,
+  activeOriginalId,
+  onPreview,
+  onPreviewArtifact,
+}: OriginalPaneProps) {
   const workingViews = model.pending.filter((view) => view.kind === 'working');
 
   return (
@@ -81,6 +87,9 @@ function OriginalPane({ model, activeArtifactId, onPreview }: OriginalPaneProps)
               <span className="original-meta">
                 原件 · {formatLabel(original.format)} · 只读保留
               </span>
+              <Button size="small" onClick={() => onPreview(original.nodeId)}>
+                {activeOriginalId === original.nodeId ? '正在预览' : '预览原稿'}
+              </Button>
             </li>
           ))}
         </ul>
@@ -96,19 +105,17 @@ function OriginalPane({ model, activeArtifactId, onPreview }: OriginalPaneProps)
               </div>
               <span className="original-meta">{formatBytes(view.sizeBytes)}</span>
               {view.state === 'published' ? (
-                <Button size="small" onClick={() => onPreview(view.artifactId)}>
-                  {activeArtifactId === view.artifactId ? '正在预览' : '预览工作副本'}
+                <Button
+                  size="small"
+                  onClick={() => onPreviewArtifact(view.artifactId)}
+                >
+                  预览工作副本
                 </Button>
               ) : null}
             </div>
           ))}
         </div>
-      ) : (
-        <p className="results-contract-note">
-          原稿预览需要服务端提供原件预览清单（当前契约只覆盖产物预览）；原件始终只读保留，
-          不会作为结果产物被覆盖。
-        </p>
-      )}
+      ) : null}
     </div>
   );
 }
@@ -123,6 +130,7 @@ export interface ResultsPanelViewProps {
   view: PreviewView;
   onViewChange: (view: PreviewView) => void;
   onFocusArtifact: (artifactId: string) => void;
+  onPreviewOriginal: (uploadId: string) => void;
   onRefresh: () => void;
   loadManifest?: ManifestLoader;
   loadTablePage?: TablePageLoader;
@@ -139,6 +147,7 @@ export function ResultsPanelView({
   view,
   onViewChange,
   onFocusArtifact,
+  onPreviewOriginal,
   onRefresh,
   loadManifest,
   loadTablePage,
@@ -151,6 +160,12 @@ export function ResultsPanelView({
   const focused =
     candidates.results.find((candidate) => candidate.artifactId === focusedArtifactId) ??
     candidates.results[0] ??
+    null;
+  const focusedOriginal =
+    candidates.originals.find(
+      (candidate) => candidate.nodeId === focusedArtifactId,
+    ) ??
+    candidates.originals[0] ??
     null;
 
   const header = (
@@ -242,11 +257,23 @@ export function ResultsPanelView({
         ) : null}
 
         {view === 'original' ? (
-          <OriginalPane
-            model={model}
-            activeArtifactId={focused?.artifactId ?? null}
-            onPreview={onFocusArtifact}
-          />
+          <>
+            <OriginalPane
+              model={model}
+              activeOriginalId={focusedOriginal?.nodeId ?? null}
+              onPreview={onPreviewOriginal}
+              onPreviewArtifact={onFocusArtifact}
+            />
+            <PreviewPanel
+              taskId={taskId}
+              artifactId={null}
+              originalUploadId={focusedOriginal?.nodeId ?? null}
+              format={focusedOriginal?.format ?? null}
+              label={focusedOriginal?.label}
+              loadManifest={loadManifest}
+              loadTablePage={loadTablePage}
+            />
+          </>
         ) : (
           <PreviewPanel
             taskId={taskId}
@@ -383,6 +410,10 @@ export function ResultsPanel({
       onFocusArtifact={(artifactId) => {
         selectArtifact(artifactId);
         setView('result');
+      }}
+      onPreviewOriginal={(uploadId) => {
+        selectArtifact(uploadId);
+        setView('original');
       }}
       onRefresh={() => void refresh()}
       loadManifest={loadManifest}

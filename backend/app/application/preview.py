@@ -5,6 +5,7 @@ import hashlib
 import math
 import os
 import threading
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, Protocol, cast
@@ -12,6 +13,7 @@ from uuid import UUID, uuid4
 
 import openpyxl
 import pymupdf
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.api.errors import ErrorCode
@@ -42,6 +44,7 @@ from app.documents.text.decoder import TextDecodingError, decode_text
 from app.documents.text.document import parse_text_document
 from app.documents.text.markdown import parse_markdown_document
 from app.infrastructure.db.models.artifact import Artifact
+from app.infrastructure.db.models.upload import UploadedFile
 from app.infrastructure.office.gate import OfficeComError
 from app.infrastructure.paths import PathForbiddenError, resolve_relative_path
 from app.settings import AppSettings
@@ -136,14 +139,49 @@ class PreviewService:
 
     def manifest(self, artifact_id: UUID) -> PreviewManifest:
         resolved = self._resolve_artifact(artifact_id)
+        return self._manifest_for(
+            resolved,
+            page_url=lambda page: self._page_url(resolved.artifact_id, page),
+        )
+
+    def original_manifest(
+        self,
+        *,
+        task_id: UUID,
+        upload_id: UUID,
+    ) -> PreviewManifest:
+        resolved = self._resolve_uploaded_file(task_id, upload_id)
+        return self._manifest_for(
+            resolved,
+            page_url=lambda page: self._original_page_url(
+                task_id,
+                upload_id,
+                page,
+            ),
+        )
+
+    def _manifest_for(
+        self,
+        resolved: _ResolvedArtifact,
+        *,
+        page_url: Callable[[int], str],
+    ) -> PreviewManifest:
         artifact_format = resolved.artifact_format
 
         if artifact_format == "pdf":
-            return self._pages_manifest(resolved, self._resolve_pdf(resolved))
+            return self._pages_manifest(
+                resolved,
+                self._resolve_pdf(resolved),
+                page_url=page_url,
+            )
 
         if artifact_format in {"docx", "pptx"}:
             pdf_path = self._office_pdf(resolved)
-            return self._pages_manifest(resolved, pdf_path)
+            return self._pages_manifest(
+                resolved,
+                pdf_path,
+                page_url=page_url,
+            )
 
         if artifact_format == "xlsx":
             return self._xlsx_manifest(resolved)
@@ -161,7 +199,7 @@ class PreviewService:
 
         if artifact_format in _IMAGE_FORMATS:
             decoded = self._decode_image(resolved)
-            page_url = self._page_url(resolved.artifact_id, 1)
+            image_url = page_url(1)
             return PreviewManifest(
                 artifact_id=resolved.artifact_id,
                 kind="image",
@@ -171,13 +209,13 @@ class PreviewService:
                     PreviewPageEntry(
                         page=1,
                         label="原图",
-                        thumbnail_url=page_url,
+                        thumbnail_url=image_url,
                         width=decoded.thumbnail_width,
                         height=decoded.thumbnail_height,
                     ),
                 ],
                 image=PreviewImageMeta(
-                    thumbnail_url=page_url,
+                    thumbnail_url=image_url,
                     large_url=None,
                     logical_width=decoded.probe.logical_width,
                     logical_height=decoded.probe.logical_height,
@@ -202,6 +240,26 @@ class PreviewService:
         sheet: str | None = None,
     ) -> PreviewTablePage | PreviewPageContent:
         resolved = self._resolve_artifact(artifact_id)
+        return self._page_for(resolved, page, sheet=sheet)
+
+    def original_page(
+        self,
+        *,
+        task_id: UUID,
+        upload_id: UUID,
+        page: int,
+        sheet: str | None = None,
+    ) -> PreviewTablePage | PreviewPageContent:
+        resolved = self._resolve_uploaded_file(task_id, upload_id)
+        return self._page_for(resolved, page, sheet=sheet)
+
+    def _page_for(
+        self,
+        resolved: _ResolvedArtifact,
+        page: int,
+        *,
+        sheet: str | None,
+    ) -> PreviewTablePage | PreviewPageContent:
         if resolved.artifact_format == "pdf":
             return self._pdf_page_content(
                 resolved,
@@ -250,6 +308,35 @@ class PreviewService:
             task_id=artifact.task_id,
             artifact_format=artifact.format.lower(),
             content_sha256=artifact.sha256,
+            path=path,
+        )
+
+    def _resolve_uploaded_file(
+        self,
+        task_id: UUID,
+        upload_id: UUID,
+    ) -> _ResolvedArtifact:
+        uploaded = self._session.scalar(
+            select(UploadedFile).where(
+                UploadedFile.task_id == str(task_id),
+                UploadedFile.upload_id == str(upload_id),
+            ),
+        )
+        if uploaded is None:
+            raise PreviewArtifactNotFoundError(str(upload_id))
+        try:
+            path = resolve_relative_path(
+                self._settings.data_dir,
+                uploaded.stored_name,
+            )
+        except PathForbiddenError as exc:
+            raise PreviewArtifactUnavailableError(str(upload_id)) from exc
+        self._verify_file(path, uploaded.sha256, uploaded.size_bytes)
+        return _ResolvedArtifact(
+            artifact_id=UUID(uploaded.upload_id),
+            task_id=uploaded.task_id,
+            artifact_format=uploaded.format.lower(),
+            content_sha256=uploaded.sha256,
             path=path,
         )
 
@@ -423,6 +510,8 @@ class PreviewService:
         self,
         resolved: _ResolvedArtifact,
         pdf_path: Path,
+        *,
+        page_url: Callable[[int], str],
     ) -> PreviewManifest:
         try:
             with pymupdf.open(pdf_path) as document:
@@ -431,10 +520,7 @@ class PreviewService:
                     PreviewPageEntry(
                         page=index + 1,
                         label=f"第 {index + 1} 页",
-                        thumbnail_url=self._page_url(
-                            resolved.artifact_id,
-                            index + 1,
-                        ),
+                        thumbnail_url=page_url(index + 1),
                         width=max(
                             1,
                             round(
@@ -638,6 +724,13 @@ class PreviewService:
     @staticmethod
     def _page_url(artifact_id: UUID, page: int) -> str:
         return f"/api/v1/artifacts/{artifact_id}/preview/pages/{page}"
+
+    @staticmethod
+    def _original_page_url(task_id: UUID, upload_id: UUID, page: int) -> str:
+        return (
+            f"/api/v1/tasks/{task_id}/uploads/{upload_id}"
+            f"/preview/pages/{page}"
+        )
 
 
 def _number_value(value: str) -> float | None:
