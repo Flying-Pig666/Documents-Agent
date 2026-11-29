@@ -82,6 +82,10 @@ def test_startup_recovers_expired_lease_and_emits_parseable_events(
 def test_startup_does_not_recover_live_lease(tmp_path: Path) -> None:
     database = prepare_database(tmp_path)
     task_id, _, _ = create_task_with_turn(database.sessions)
+    live_work = tmp_path / "tasks" / task_id / "work" / "turn" / "job" / "staged"
+    live_work.mkdir(parents=True)
+    live_file = live_work / "active.tmp"
+    live_file.write_bytes(b"active")
     with database.sessions() as session:
         task = session.get(Task, task_id)
         assert task is not None
@@ -97,6 +101,7 @@ def test_startup_does_not_recover_live_lease(tmp_path: Path) -> None:
         task = session.get(Task, task_id)
     assert task is not None
     assert task.status == "running"
+    assert live_file.exists()
 
 
 def test_startup_cleans_orphans_and_preserves_published_artifacts(

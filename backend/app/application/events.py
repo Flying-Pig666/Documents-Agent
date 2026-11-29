@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from typing import cast
 
 from pydantic import BaseModel, TypeAdapter
 from sqlalchemy.orm import Session
@@ -8,6 +9,7 @@ from sqlalchemy.orm import Session
 from app.api.schemas.events import ExecutionEvent
 from app.infrastructure.db.models.event import ExecutionEvent as ExecutionEventRecord
 from app.infrastructure.db.time import as_utc
+from app.infrastructure.observability import redact_for_logging
 
 _EVENT_ADAPTER: TypeAdapter[ExecutionEvent] = TypeAdapter(ExecutionEvent)
 
@@ -24,14 +26,18 @@ def append_event(
     data: BaseModel,
     created_at: datetime | None = None,
 ) -> ExecutionEvent:
+    redacted_message = redact_for_logging(message)
+    redacted_payload = redact_for_logging(data.model_dump(mode="json"))
+    if not isinstance(redacted_message, str) or not isinstance(redacted_payload, dict):
+        raise TypeError("event message and payload must redact to serializable values")
     record = ExecutionEventRecord(
         task_id=task_id,
         turn_id=turn_id,
         job_id=job_id,
         type=event_type,
         severity=severity,
-        message=message,
-        payload_json=data.model_dump(mode="json"),
+        message=redacted_message,
+        payload_json=cast(dict[str, object], redacted_payload),
         created_at=created_at or datetime.now(UTC),
     )
     session.add(record)

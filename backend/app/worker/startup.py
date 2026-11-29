@@ -15,7 +15,7 @@ from app.infrastructure.db.models.upload import Upload
 from app.infrastructure.db.time import as_utc
 from app.infrastructure.paths import resolve_relative_path
 from app.settings import AppSettings
-from app.worker.lease import LeaseManager, RecoveredTask
+from app.worker.lease import ACTIVE_TASK_STATUSES, LeaseManager, RecoveredTask
 from app.worker.recovery import append_recovery_events
 
 ACTIVE_UPLOAD_STATUSES = frozenset({"staged", "validating", "validated"})
@@ -115,6 +115,16 @@ class StartupCoordinator:
                 keep_names.add(stored_path.name)
 
             task_ids = set(session.scalars(select(Task.id)).all())
+            live_task_ids = set(
+                session.scalars(
+                    select(Task.id).where(
+                        Task.status.in_(ACTIVE_TASK_STATUSES),
+                        Task.lease_owner.is_not(None),
+                        Task.lease_expires_at.is_not(None),
+                        Task.lease_expires_at > now,
+                    )
+                ).all()
+            )
             artifact_paths = set(session.scalars(select(Artifact.relative_path)).all())
             session.commit()
 
@@ -138,6 +148,8 @@ class StartupCoordinator:
                     removed_task_dirs += 1
                 except OSError as exc:
                     errors.append(f"{task_dir.name}: {exc}")
+                continue
+            if task_dir.name in live_task_ids:
                 continue
             work_dir = task_dir / "work"
             if not work_dir.exists():
