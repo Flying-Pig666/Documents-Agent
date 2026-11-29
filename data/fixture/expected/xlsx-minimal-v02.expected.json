@@ -1,0 +1,13 @@
+{
+    "fixture":  "xlsx-minimal-v02.xlsx",
+    "format":  "xlsx",
+    "fileSize":  29380,
+    "fileSha256":  "3cf0f4791bec46c988b6a7a1064bf9f6e843e1d6a682fa9cc85b402495905fee",
+    "assertions":  {
+                       "sheets":  1,
+                       "sheetNames":  "Sheet1",
+                       "dimension":  "A1:E391",
+                       "cellCount":  1955,
+                       "sharedStrings":  138
+                   }
+}

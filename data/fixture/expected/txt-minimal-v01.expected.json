@@ -1,0 +1,12 @@
+{
+    "fixture":  "txt-minimal-v01.txt",
+    "format":  "txt",
+    "fileSize":  68,
+    "fileSha256":  "2192fb42a30403987ab9b7ae3d47e197d0fc0fb73dd4923e24dc7242480e4926",
+    "assertions":  {
+                       "lines":  1,
+                       "textLength":  28,
+                       "textSha256":  "2192fb42a30403987ab9b7ae3d47e197d0fc0fb73dd4923e24dc7242480e4926",
+                       "preview":  "Agent最小文本样例，用于读取、分片与RAG入库测试。"
+                   }
+}

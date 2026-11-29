@@ -1,0 +1,12 @@
+{
+    "fixture":  "txt-minimal-v02.txt",
+    "format":  "txt",
+    "fileSize":  2859,
+    "fileSha256":  "17a038015e9060d8748fa0b24ae22f7f56c5c1591f95bca91e601fbb2878c435",
+    "assertions":  {
+                       "lines":  13,
+                       "textLength":  2859,
+                       "textSha256":  "17a038015e9060d8748fa0b24ae22f7f56c5c1591f95bca91e601fbb2878c435",
+                       "preview":  "Aeque enim contingit omnibus fidibus, ut"
+                   }
+}

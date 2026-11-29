@@ -1,0 +1,11 @@
+{
+    "fixture":  "png-minimal-v02.png",
+    "format":  "png",
+    "fileSize":  2069007,
+    "fileSha256":  "8584304e18b4a91746ce5cf4564727efe7aa751a2c023545903216c68cde802b",
+    "assertions":  {
+                       "width":  1280,
+                       "height":  853,
+                       "pixelFormat":  "Format24bppRgb"
+                   }
+}

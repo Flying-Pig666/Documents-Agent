@@ -29,6 +29,18 @@ jobs:
       - name: Test
         run: uv run pytest backend/tests
 
+  fixtures:
+    runs-on: windows-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - name: Verify fixture bytes
+        shell: powershell
+        run: .\data\fixture\verify.ps1
+      - name: Verify expected snapshots
+        shell: powershell
+        run: .\data\fixture\expected\verify-expected.ps1
+
   frontend:
     runs-on: ubuntu-latest
     timeout-minutes: 10

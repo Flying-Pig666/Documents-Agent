@@ -3,7 +3,9 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
+from typing import Any
 
 import pytest
 from docx import Document
@@ -11,7 +13,12 @@ from docx import Document
 from backend.app.office.word_tools import word_extract_text
 
 ROOT = Path(__file__).resolve().parents[2]
-FIXTURE_DOCX = ROOT / "data" / "fixture" / "samples" / "docx-minimal-v01.docx"
+FIXTURE_DOCX = ROOT / "data" / "fixture" / "samples" / "docx-minimal-v02.docx"
+EXPECTED_DOCX = ROOT / "data" / "fixture" / "expected" / "docx-minimal-v02.expected.json"
+
+
+def _expected_docx() -> dict[str, Any]:
+    return json.loads(EXPECTED_DOCX.read_text(encoding="utf-8"))
 
 
 @pytest.fixture()
@@ -74,6 +81,11 @@ def test_extract_text_missing_file(tmp_path: Path) -> None:
 
 def test_extract_text_uses_shared_fixture() -> None:
     result = word_extract_text(str(FIXTURE_DOCX))
+    expected = _expected_docx()
 
     assert result["code"] == 0, result["msg"]
-    assert result["data"]["paragraph_count"] >= 1
+    data = result["data"]
+    text = "".join(paragraph["text"] for paragraph in data["paragraphs"])
+    assert data["file_hash"] == expected["fileSha256"]
+    assert expected["assertions"]["preview"] in text
+    assert len(data["paragraphs"]) == data["paragraph_count"]

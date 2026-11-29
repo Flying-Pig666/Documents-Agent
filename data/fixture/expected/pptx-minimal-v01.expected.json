@@ -1,0 +1,12 @@
+{
+    "fixture":  "pptx-minimal-v01.pptx",
+    "format":  "pptx",
+    "fileSize":  28327,
+    "fileSha256":  "5d5cdecd205353d7dc032d4b43ff833ea717a7290cd42354216a4f00439ccf00",
+    "assertions":  {
+                       "slides":  1,
+                       "textLength":  15,
+                       "textSha256":  "58e580757d25c51311e365d30a721b9d18e302db92b986d0ba757f1e3a394084",
+                       "preview":  "Agent PPT解析最小样例"
+                   }
+}
