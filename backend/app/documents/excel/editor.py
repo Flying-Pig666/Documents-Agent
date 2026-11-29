@@ -165,8 +165,11 @@ def _reject_formula_rows(operation: ExcelOperation, worksheet: Worksheet) -> Non
     has_charts = any(
         bool(getattr(candidate, "_charts", []))
         for candidate in workbook.worksheets
+    ) or bool(workbook.chartsheets)
+    has_defined_names = bool(workbook.defined_names) or any(
+        bool(candidate.defined_names)
+        for candidate in workbook.worksheets
     )
-    has_defined_names = bool(workbook.defined_names)
     if has_formulas or has_charts or has_defined_names:
         raise ExcelTransformError(
             "EXCEL_FORMULA_ROW_TRANSFORM_UNSAFE",

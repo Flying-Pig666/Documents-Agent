@@ -8,6 +8,7 @@ import openpyxl
 import pytest
 import xlsxwriter
 from openpyxl.chart import BarChart, Reference
+from openpyxl.workbook.defined_name import DefinedName
 
 from backend.app.documents.excel.editor import (
     ExcelOperation,
@@ -326,6 +327,81 @@ def test_excel_row_transforms_reject_cross_sheet_dependencies(
     data.append([2, 20])
     summary = workbook.create_sheet("Summary")
     summary["A1"] = "=Data!B3"
+    workbook.save(source)
+    workbook.close()
+
+    with pytest.raises(ExcelTransformError) as error:
+        transform_excel_document(
+            source,
+            output,
+            workspace_root=tmp_path,
+            plan=ExcelTransformPlan(
+                operations=[
+                    ExcelOperation(
+                        operation="filter_rows",
+                        sheet="Data",
+                        column="amount",
+                        operator="ge",
+                        value=10,
+                    ),
+                ],
+            ),
+        )
+
+    assert error.value.code == "EXCEL_FORMULA_ROW_TRANSFORM_UNSAFE"
+
+
+def test_excel_row_transforms_reject_chartsheets(tmp_path: Path) -> None:
+    source = tmp_path / "chartsheet.xlsx"
+    output = tmp_path / "chartsheet-output.xlsx"
+    workbook = openpyxl.Workbook()
+    data = workbook.active
+    assert data is not None
+    data.title = "Data"
+    data.append(["id", "amount"])
+    data.append([1, 10])
+    chart = BarChart()
+    chart.add_data(Reference(data, min_col=2, min_row=1, max_row=2))
+    chartsheet = workbook.create_chartsheet("Chart")
+    chartsheet.add_chart(chart)
+    workbook.save(source)
+    workbook.close()
+
+    with pytest.raises(ExcelTransformError) as error:
+        transform_excel_document(
+            source,
+            output,
+            workspace_root=tmp_path,
+            plan=ExcelTransformPlan(
+                operations=[
+                    ExcelOperation(
+                        operation="filter_rows",
+                        sheet="Data",
+                        column="amount",
+                        operator="ge",
+                        value=10,
+                    ),
+                ],
+            ),
+        )
+
+    assert error.value.code == "EXCEL_FORMULA_ROW_TRANSFORM_UNSAFE"
+
+
+def test_excel_row_transforms_reject_sheet_local_defined_names(
+    tmp_path: Path,
+) -> None:
+    source = tmp_path / "local-name.xlsx"
+    output = tmp_path / "local-name-output.xlsx"
+    workbook = openpyxl.Workbook()
+    data = workbook.active
+    assert data is not None
+    data.title = "Data"
+    data.append(["id", "amount"])
+    data.append([1, 10])
+    data.defined_names.add(
+        DefinedName("local_amount", attr_text="Data!$B$2"),
+    )
     workbook.save(source)
     workbook.close()
 
