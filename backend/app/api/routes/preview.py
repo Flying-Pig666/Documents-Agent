@@ -10,6 +10,7 @@ from app.api.dependencies import get_session
 from app.api.errors import AppError, ErrorCode
 from app.api.schemas.preview import PreviewManifest, PreviewTablePage
 from app.application.preview import (
+    OfficePreviewRenderer,
     PreviewArtifactDeletedError,
     PreviewArtifactNotFoundError,
     PreviewArtifactUnavailableError,
@@ -31,7 +32,8 @@ _CACHE_HEADERS = {
 
 def _service(request: Request, session: Session) -> PreviewService:
     settings = cast(AppSettings, request.app.state.settings)
-    return PreviewService(session, settings)
+    office_gate = cast(OfficePreviewRenderer, request.app.state.office_gate)
+    return PreviewService(session, settings, office_gate=office_gate)
 
 
 def _raise_preview_error(exc: Exception) -> NoReturn:
