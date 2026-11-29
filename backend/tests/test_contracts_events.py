@@ -1,5 +1,7 @@
 # pyright: basic
 
+from pathlib import Path
+
 import pytest
 from app.api.schemas.events import (
     ExecutionEvent,
@@ -7,8 +9,13 @@ from app.api.schemas.events import (
     JobStatusEventData,
     TaskQueuedEvent,
     TaskQueuedEventData,
+    ToolStartedEventData,
 )
+from app.application.events import append_event
+from app.infrastructure.db.models.event import ExecutionEvent as ExecutionEventRecord
 from pydantic import TypeAdapter
+
+from backend.tests.support.agent_fixtures import create_task_with_turn, prepare_database
 
 
 def test_event_union_selects_concrete_event_by_type() -> None:
@@ -62,3 +69,30 @@ def test_event_union_rejects_unknown_event_type() -> None:
                 "data": {},
             }
         )
+
+
+def test_persisted_events_redact_sensitive_values(tmp_path: Path) -> None:
+    database = prepare_database(tmp_path)
+    task_id, turn_id, _ = create_task_with_turn(database.sessions)
+
+    with database.sessions() as session:
+        event = append_event(
+            session,
+            task_id=task_id,
+            turn_id=turn_id,
+            job_id=None,
+            event_type="tool.started",
+            severity="info",
+            message=(
+                "failed at C:\\Users\\Alice\\secret.txt with "
+                "Bearer integration-secret-token"
+            ),
+            data=ToolStartedEventData(tool_name="sk-live-secret"),
+        )
+        session.commit()
+        record = session.get(ExecutionEventRecord, event.seq)
+
+    assert record is not None
+    assert "C:\\Users" not in record.message
+    assert "integration-secret-token" not in record.message
+    assert "sk-live-secret" not in record.payload_json["tool_name"]
