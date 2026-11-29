@@ -1,0 +1,12 @@
+{
+    "fixture":  "docx-minimal-v02.docx",
+    "format":  "docx",
+    "fileSize":  33165,
+    "fileSha256":  "6eaf286540876be399819e83a4a3b4db8f05c61bad8bf19d2fe16fcb71347d27",
+    "assertions":  {
+                       "paragraphs":  84,
+                       "textLength":  2534,
+                       "textSha256":  "282bfd5eccdeed9dd86727a0e2f4c8a15450cc113d417ec0a9e8fb3519140947",
+                       "preview":  "Sample DocumentThis document was created"
+                   }
+}

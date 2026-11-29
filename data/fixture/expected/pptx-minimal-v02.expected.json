@@ -1,0 +1,12 @@
+{
+    "fixture":  "pptx-minimal-v02.pptx",
+    "format":  "pptx",
+    "fileSize":  895489,
+    "fileSha256":  "b721b780bbb34be50be104bdb1d20725419c682b559905bd4e9e1f5f95de66a0",
+    "assertions":  {
+                       "slides":  2,
+                       "textLength":  70,
+                       "textSha256":  "59d4176d92dedd96783017da59e792f475c04c15ea4934a47e327f1fe2e10441",
+                       "preview":  "Example Slide With ImageCreated by: Samp"
+                   }
+}

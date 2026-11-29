@@ -1,13 +1,12 @@
 {
-  "fixture": "txt-minimal-v01.txt",
-  "format": "txt",
-  "fileSize": 2859,
-  "fileSha256": "17a038015e9060d8748fa0b24ae22f7f56c5c1591f95bca91e601fbb2878c435",
-  "generatedAt": "2026-11-29 13:47:27",
-  "assertions": {
-    "lines": 13,
-    "textLength": 2859,
-    "textSha256": "17a038015e9060d8748fa0b24ae22f7f56c5c1591f95bca91e601fbb2878c435",
-    "preview": "Aeque enim contingit omnibus fidibus, ut"
-  }
+    "fixture":  "txt-minimal-v01.txt",
+    "format":  "txt",
+    "fileSize":  68,
+    "fileSha256":  "2192fb42a30403987ab9b7ae3d47e197d0fc0fb73dd4923e24dc7242480e4926",
+    "assertions":  {
+                       "lines":  1,
+                       "textLength":  28,
+                       "textSha256":  "2192fb42a30403987ab9b7ae3d47e197d0fc0fb73dd4923e24dc7242480e4926",
+                       "preview":  "Agent最小文本样例，用于读取、分片与RAG入库测试。"
+                   }
 }

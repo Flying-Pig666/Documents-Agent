@@ -1,48 +1,107 @@
-# 校验：拿当前夹具重新抽特征，和 export-snapshot 里的基准逐条比对
-# 返回码：0 全部一致 / 1 有不一致 / 2 基准缺失
+# Compare current fixture parsing facts with committed expected snapshots.
+# Exit codes: 0 all match / 1 mismatch / 2 missing fixture or snapshot.
 [CmdletBinding()]
 param(
-    [string]$Root = (Split-Path -Parent $PSScriptRoot)
+    [string]$Root
 )
 
 $ErrorActionPreference = 'Stop'
+if ([string]::IsNullOrWhiteSpace($Root)) {
+    $Root = Split-Path -Parent $PSScriptRoot
+}
+if ([string]::IsNullOrWhiteSpace($Root)) {
+    Write-Host '[FAIL] Cannot determine fixture root; pass -Root explicitly.' -ForegroundColor Red
+    exit 2
+}
+$Root = (Resolve-Path -LiteralPath $Root -ErrorAction Stop).Path
 . (Join-Path $PSScriptRoot '_extract.ps1')
 
-$fx = Join-Path $Root 'samples'
-$order = @('txt','csv','docx','xlsx','pptx','pdf','png')
-$pass = 0; $failList = New-Object System.Collections.Generic.List[string]
+$manifestPath = Join-Path $Root 'hash-manifest.csv'
+if (-not (Test-Path -LiteralPath $manifestPath)) {
+    Write-Host "[FAIL] Missing manifest: $manifestPath" -ForegroundColor Red
+    exit 2
+}
 
-foreach ($t in $order) {
-    $file = Get-ChildItem -LiteralPath $fx -Filter "$t-minimal-v01.*" | Select-Object -First 1
-    $jsonPath = Join-Path $PSScriptRoot "$t-minimal-v01.expected.json"
-    if (-not (Test-Path -LiteralPath $jsonPath)) { Write-Host "[FAIL] $t 缺少基准文件" -ForegroundColor Red; $failList.Add("$t 缺少基准文件"); continue }
-    if (-not $file) { Write-Host "[FAIL] $t 缺少夹具" -ForegroundColor Red; $failList.Add("$t 缺少夹具"); continue }
+$rows = @(
+    Import-Csv -LiteralPath $manifestPath -Encoding UTF8 |
+        Where-Object { $_.classification -eq 'normal' } |
+        Sort-Object file_name
+)
+if ($rows.Count -eq 0) {
+    Write-Host '[FAIL] Manifest contains no normal fixtures.' -ForegroundColor Red
+    exit 2
+}
 
-    $expected = Get-Content -LiteralPath $jsonPath -Encoding UTF8 -Raw | ConvertFrom-Json
-    $actual   = Get-FixtureFacts $file.FullName $t
+$pass = 0
+$failList = New-Object System.Collections.Generic.List[string]
 
+foreach ($row in $rows) {
+    $file = Join-Path $Root $row.file_path
+    $jsonName = [System.IO.Path]::GetFileNameWithoutExtension($row.file_name) +
+        '.expected.json'
+    $jsonPath = Join-Path $PSScriptRoot $jsonName
+
+    if (-not (Test-Path -LiteralPath $file)) {
+        Write-Host "[FAIL] Missing fixture: $($row.file_name)" -ForegroundColor Red
+        $failList.Add("$($row.file_name) missing fixture")
+        continue
+    }
+    if (-not (Test-Path -LiteralPath $jsonPath)) {
+        Write-Host "[FAIL] Missing expected snapshot: $($row.file_name)" -ForegroundColor Red
+        $failList.Add("$($row.file_name) missing expected snapshot")
+        continue
+    }
+
+    $expected = Get-Content -LiteralPath $jsonPath -Encoding UTF8 -Raw |
+        ConvertFrom-Json
+    $actual = Get-FixtureFacts $file $row.fixture_type
     $issues = @()
-    if ($expected.fileSize -ne $file.Length) { $issues += "大小 $($file.Length)≠$($expected.fileSize)" }
-    if ($expected.fileSha256 -ne (Get-Sha256 $file.FullName)) { $issues += "文件哈希不符" }
 
-    foreach ($k in $actual.Keys) {
-        $ev = $expected.assertions.$k
-        if ("$ev" -ne "$($actual[$k])") { $issues += "$k 期望=$ev 实际=$($actual[$k])" }
+    $actualSize = (Get-Item -LiteralPath $file).Length
+    if ($expected.fixture -ne $row.file_name) {
+        $issues += "fixture expected=$($expected.fixture) actual=$($row.file_name)"
+    }
+    if ($expected.format -ne $row.fixture_type) {
+        $issues += "format expected=$($expected.format) actual=$($row.fixture_type)"
+    }
+    if ($expected.fileSize -ne $actualSize) {
+        $issues += "fileSize expected=$($expected.fileSize) actual=$actualSize"
+    }
+    if ($expected.fileSha256 -ne (Get-Sha256 $file)) {
+        $issues += 'fileSha256 mismatch'
+    }
+
+    $expectedKeys = @($expected.assertions.PSObject.Properties.Name)
+    $actualKeys = @($actual.Keys)
+    foreach ($key in $actualKeys) {
+        $expectedValue = $expected.assertions.$key
+        if ("$expectedValue" -ne "$($actual[$key])") {
+            $issues += "$key expected=$expectedValue actual=$($actual[$key])"
+        }
+    }
+    foreach ($key in $expectedKeys) {
+        if ($key -notin $actualKeys) {
+            $issues += "unexpected expected assertion: $key"
+        }
     }
 
     if ($issues.Count -eq 0) {
         $pass++
-        Write-Host ("[PASS] {0}" -f $file.Name) -ForegroundColor Green
+        Write-Host "[PASS] $($row.file_name)" -ForegroundColor Green
     }
     else {
-        Write-Host ("[FAIL] {0} : {1}" -f $file.Name, ($issues -join '；')) -ForegroundColor Red
-        $failList.Add("$($file.Name) " + ($issues -join '；'))
+        Write-Host "[FAIL] $($row.file_name): $($issues -join '; ')" -ForegroundColor Red
+        $failList.Add("$($row.file_name): $($issues -join '; ')")
     }
 }
 
 Write-Host ''
-Write-Host ("预期结果校验：共 {0} 条，通过 {1} 条，失败 {2} 条" -f $order.Count, $pass, $failList.Count)
-if ($failList.Count -eq 0) { Write-Host '[OK] 夹具实际解析结果与基准一致。' -ForegroundColor Green; exit 0 }
-Write-Host '[NG] 与基准不一致，禁止用于回归。' -ForegroundColor Red
+Write-Host ("Expected verification: total {0}, passed {1}, failed {2}" -f $rows.Count, $pass, $failList.Count)
+if ($failList.Count -eq 0) {
+    Write-Host '[OK] Fixture parsing matches committed expectations.' -ForegroundColor Green
+    exit 0
+}
+
+Write-Host '[NG] Fixture parsing differs from committed expectations.' -ForegroundColor Red
 $failList | ForEach-Object { Write-Host "  - $_" -ForegroundColor Red }
 exit 1

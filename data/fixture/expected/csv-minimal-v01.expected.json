@@ -1,13 +1,12 @@
 {
-  "fixture": "csv-minimal-v01.csv",
-  "format": "csv",
-  "fileSize": 57924,
-  "fileSha256": "8ea68d68498a99f823d424d980f415502f2f0f9af9d62a046c1a385fb0f1a193",
-  "generatedAt": "2026-11-29 13:47:28",
-  "assertions": {
-    "dataRows": 1034,
-    "columns": 6,
-    "headerNames": "Name|Team|Position|Height(inches)|Weight(lbs)|Age",
-    "firstRowHash": "49c77371aa48150140008d394b711feb061107b0bd5afa8b1cc639758e58f34f"
-  }
+    "fixture":  "csv-minimal-v01.csv",
+    "format":  "csv",
+    "fileSize":  54,
+    "fileSha256":  "83d39e65e443ae98dfff3619a85929e6ebffbcaa6003e2b34f45ea7a0177cb0c",
+    "assertions":  {
+                       "dataRows":  1,
+                       "columns":  3,
+                       "headerNames":  "id|name|remark",
+                       "firstRowHash":  "5843ff313829225e29bc6e13d7af8919da7c2e59035283286f14215b07330420"
+                   }
 }

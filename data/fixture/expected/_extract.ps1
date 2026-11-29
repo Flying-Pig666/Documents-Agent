@@ -1,4 +1,4 @@
-# 提取器：把 7 类夹具的客观特征抽出来，作为“预期结果”的事实来源
+# 提取器：把 normal 夹具的客观特征抽出来，作为“预期结果”的事实来源
 # 全部离线执行，不依赖任何第三方库
 
 function Get-Sha256([string]$Path) {
@@ -81,7 +81,12 @@ function Get-PptxFacts([string]$Path) {
 
 function Get-XlsxFacts([string]$Path) {
     $wb = Get-ZipEntryText $Path 'xl/workbook.xml'
-    $sheetNames = @([regex]::Matches($wb, '<sheet\s+name="([^"]+)"') | ForEach-Object { $_.Groups[1].Value })
+    $sheetNames = @(
+        [regex]::Matches($wb, '<sheet\b[^>]*>') | ForEach-Object {
+            $name = [regex]::Match($_.Value, '\bname="([^"]+)"')
+            if ($name.Success) { $name.Groups[1].Value }
+        }
+    )
     $sheet1 = Get-ZipEntryText $Path 'xl/worksheets/sheet1.xml'
     $dim = [regex]::Match($sheet1, '<dimension\s+ref="([^"]+)"')
     $sharedCount = 0
@@ -119,6 +124,7 @@ function Get-PngFacts([string]$Path) {
 function Get-FixtureFacts([string]$Path, [string]$Type) {
     switch ($Type) {
         'txt'  { return Get-TxtFacts  $Path }
+        'md'   { return Get-TxtFacts  $Path }
         'csv'  { return Get-CsvFacts  $Path }
         'docx' { return Get-DocxFacts $Path }
         'xlsx' { return Get-XlsxFacts $Path }

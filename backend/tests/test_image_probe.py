@@ -18,7 +18,7 @@ EXPECTED_ROOT = FIXTURE_ROOT / "expected"
 
 def _expected_png() -> dict[str, object]:
     """夹具尺寸以 expected/ 基准为准，避免样例替换后测试写死过时数值。"""
-    path = EXPECTED_ROOT / "png-minimal-v01.expected.json"
+    path = EXPECTED_ROOT / "png-minimal-v02.expected.json"
     assert path.is_file(), f"缺少预期结果基准：{path.name}"
     return json.loads(path.read_text(encoding="utf-8"))["assertions"]
 
@@ -26,7 +26,7 @@ def _expected_png() -> dict[str, object]:
 def test_decode_png_returns_probe_metadata_and_png_thumbnail() -> None:
     snapshot = _expected_png()
     result = decode_image(
-        FIXTURE_ROOT / "samples" / "png-minimal-v01.png",
+        FIXTURE_ROOT / "samples" / "png-minimal-v02.png",
         limits=ImageLimits(
             max_pixels=40_000_000,
             max_side=20_000,

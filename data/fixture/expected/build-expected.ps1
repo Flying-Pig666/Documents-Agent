@@ -1,43 +1,93 @@
-# 生成 export-snapshot/：每个夹具一份“预期结果”基准 + 汇总清单
+# Build deterministic expected snapshots for every normal fixture.
 [CmdletBinding()]
 param(
-    [string]$Root = (Split-Path -Parent $PSScriptRoot)
+    [string]$Root
 )
 
 $ErrorActionPreference = 'Stop'
+if ([string]::IsNullOrWhiteSpace($Root)) {
+    $Root = Split-Path -Parent $PSScriptRoot
+}
+if ([string]::IsNullOrWhiteSpace($Root)) {
+    Write-Host '[FAIL] Cannot determine fixture root; pass -Root explicitly.' -ForegroundColor Red
+    exit 2
+}
+$Root = (Resolve-Path -LiteralPath $Root -ErrorAction Stop).Path
 . (Join-Path $PSScriptRoot '_extract.ps1')
 
-$fx  = Join-Path $Root 'samples'
-$out = $PSScriptRoot
-$order = @('txt','csv','docx','xlsx','pptx','pdf','png')
-
-Write-Host "生成预期结果基准：$out"
-$manifestRows = New-Object System.Collections.Generic.List[string]
-
-foreach ($t in $order) {
-    $file = Get-ChildItem -LiteralPath $fx -Filter "$t-minimal-v01.*" | Select-Object -First 1
-    if (-not $file) { Write-Host "[SKIP] 找不到 $t 夹具" -ForegroundColor Yellow; continue }
-
-    $facts = Get-FixtureFacts $file.FullName $t
-    $payload = [ordered]@{
-        fixture     = $file.Name
-        format      = $t
-        fileSize    = $file.Length
-        fileSha256  = Get-Sha256 $file.FullName
-        generatedAt = (Get-Date).ToString('yyyy-MM-dd HH:mm:ss')
-        assertions  = $facts
-    }
-
-    $jsonName = "$t-minimal-v01.expected.json"
-    $jsonPath = Join-Path $out $jsonName
-    [System.IO.File]::WriteAllText($jsonPath, ($payload | ConvertTo-Json -Depth 6) + "`r`n", (New-Object System.Text.UTF8Encoding($false)))
-    Write-Host ("[OK] {0}  ->  {1}" -f $file.Name, $jsonName) -ForegroundColor Green
-
-    $flat = ($facts.GetEnumerator() | ForEach-Object { "$($_.Key)=$($_.Value)" }) -join '; '
-    $manifestRows.Add("$($file.Name),$jsonName,$($file.Length),$((Get-Sha256 $file.FullName)),$flat")
+$manifestPath = Join-Path $Root 'hash-manifest.csv'
+if (-not (Test-Path -LiteralPath $manifestPath)) {
+    Write-Host "[FAIL] Missing manifest: $manifestPath" -ForegroundColor Red
+    exit 2
 }
 
-$manifest = "fixture_file,expected_json,file_size,file_sha256,assertions`r`n" + (($manifestRows -join "`r`n")) + "`r`n"
-[System.IO.File]::WriteAllText((Join-Path $out 'expected-manifest.csv'), $manifest, (New-Object System.Text.UTF8Encoding($false)))
+$rows = @(
+    Import-Csv -LiteralPath $manifestPath -Encoding UTF8 |
+        Where-Object { $_.classification -eq 'normal' } |
+        Sort-Object file_name
+)
+if ($rows.Count -eq 0) {
+    Write-Host '[FAIL] Manifest contains no normal fixtures.' -ForegroundColor Red
+    exit 2
+}
+
+function ConvertTo-CsvField([object]$Value) {
+    $text = [string]$Value
+    if ($text.Contains(',') -or $text.Contains('"') -or $text.Contains("`n") -or $text.Contains("`r")) {
+        return '"' + ($text -replace '"', '""') + '"'
+    }
+    return $text
+}
+
+$manifestRows = New-Object System.Collections.Generic.List[string]
+foreach ($row in $rows) {
+    $path = Join-Path $Root $row.file_path
+    if (-not (Test-Path -LiteralPath $path)) {
+        Write-Host "[FAIL] Missing normal fixture: $($row.file_name)" -ForegroundColor Red
+        exit 2
+    }
+
+    $facts = Get-FixtureFacts $path $row.fixture_type
+    $payload = [ordered]@{
+        fixture    = $row.file_name
+        format     = $row.fixture_type
+        fileSize   = (Get-Item -LiteralPath $path).Length
+        fileSha256 = Get-Sha256 $path
+        assertions = $facts
+    }
+
+    $jsonName = [System.IO.Path]::GetFileNameWithoutExtension($row.file_name) + '.expected.json'
+    $json = ($payload | ConvertTo-Json -Depth 6) -replace "`r`n", "`n"
+    [System.IO.File]::WriteAllText(
+        (Join-Path $PSScriptRoot $jsonName),
+        $json + "`n",
+        (New-Object System.Text.UTF8Encoding($false))
+    )
+
+    $flat = ($facts.GetEnumerator() | ForEach-Object {
+        "$($_.Key)=$($_.Value)"
+    }) -join '; '
+    $manifestFields = @(
+        $row.file_name,
+        $jsonName,
+        $row.fixture_type,
+        (Get-Item -LiteralPath $path).Length,
+        (Get-Sha256 $path),
+        $flat
+    ) | ForEach-Object { ConvertTo-CsvField $_ }
+    $manifestRows.Add($manifestFields -join ',')
+    Write-Host "[OK] $($row.file_name) -> $jsonName" -ForegroundColor Green
+}
+
+$manifestLines = @(
+    'fixture_file,expected_json,fixture_type,file_size,file_sha256,assertions'
+) + $manifestRows
+[System.IO.File]::WriteAllText(
+    (Join-Path $PSScriptRoot 'expected-manifest.csv'),
+    ($manifestLines -join "`n") + "`n",
+    (New-Object System.Text.UTF8Encoding($false))
+)
+
 Write-Host ''
-Write-Host ("完成：{0} 条基准已写入 {1}" -f $manifestRows.Count, $out)
+Write-Host ("Built {0} expected snapshots." -f $manifestRows.Count) -ForegroundColor Green
+exit 0

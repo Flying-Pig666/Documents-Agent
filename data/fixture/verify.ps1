@@ -1,91 +1,147 @@
-﻿<#
-.SYNOPSIS
-    agent-fixtures 固定哈希校验脚本（离线执行，不联网）
-
-.DESCRIPTION
-    读取同目录下的 hash-manifest.csv，逐条比对 SHA-256 与文件大小。
-    - 全部一致：返回 0，可用于联调 / 回归
-    - 任一不符：返回 1，并打印失败明细
-    - 清单缺失或无法解析：返回 2
-
-.EXAMPLE
-    pwsh -File .\verify.ps1
-
-.EXAMPLE
-    pwsh -File .\verify.ps1 -Root D:\share\agent-fixtures-package
-#>
+# Verify fixture bytes against hash-manifest.csv.
+# Exit codes: 0 all match / 1 mismatch / 2 invalid manifest or root.
 [CmdletBinding()]
 param(
-    [string]$Root = $PSScriptRoot
+    [string]$Root
 )
 
 $ErrorActionPreference = 'Stop'
-$ManifestPath = Join-Path $Root 'hash-manifest.csv'
+if ([string]::IsNullOrWhiteSpace($Root)) {
+    $Root = $PSScriptRoot
+}
+if ([string]::IsNullOrWhiteSpace($Root)) {
+    Write-Host '[FAIL] Cannot determine fixture root; pass -Root explicitly.' -ForegroundColor Red
+    exit 2
+}
+try {
+    $Root = (Resolve-Path -LiteralPath $Root -ErrorAction Stop).Path
+}
+catch {
+    Write-Host "[FAIL] Fixture root does not exist: $Root" -ForegroundColor Red
+    exit 2
+}
 
-Write-Host "校验根目录：$Root"
-Write-Host "清单文件：  $ManifestPath"
-Write-Host ''
-
-if (-not (Test-Path -LiteralPath $ManifestPath)) {
-    Write-Host "[FAIL] 找不到 hash-manifest.csv，请确认目录结构完整。" -ForegroundColor Red
+$manifestPath = Join-Path $Root 'hash-manifest.csv'
+if (-not (Test-Path -LiteralPath $manifestPath)) {
+    Write-Host "[FAIL] Missing manifest: $manifestPath" -ForegroundColor Red
     exit 2
 }
 
 try {
-    $rows = @(Import-Csv -LiteralPath $ManifestPath -Encoding UTF8)
+    $rows = @(Import-Csv -LiteralPath $manifestPath -Encoding UTF8)
 }
 catch {
-    Write-Host "[FAIL] 清单解析失败：$($_.Exception.Message)" -ForegroundColor Red
+    Write-Host "[FAIL] Cannot parse manifest: $($_.Exception.Message)" -ForegroundColor Red
+    exit 2
+}
+if ($rows.Count -eq 0) {
+    Write-Host '[FAIL] Manifest is empty.' -ForegroundColor Red
     exit 2
 }
 
-if ($rows.Count -eq 0 -or -not $rows[0].PSObject.Properties['sha256_hash']) {
-    Write-Host "[FAIL] 清单为空或列名不符合规范（需含 file_path / sha256_hash / file_size）。" -ForegroundColor Red
+$requiredColumns = @(
+    'file_path',
+    'file_name',
+    'sha256_hash',
+    'file_size',
+    'format',
+    'fixture_type',
+    'classification',
+    'expected_outcome',
+    'source',
+    'scale',
+    'version',
+    'target'
+)
+$missingColumns = @(
+    $requiredColumns |
+        Where-Object { -not $rows[0].PSObject.Properties[$_] }
+)
+if ($missingColumns.Count -gt 0) {
+    Write-Host ("[FAIL] Manifest missing columns: {0}" -f ($missingColumns -join ', ')) -ForegroundColor Red
     exit 2
+}
+
+$allowedTypes = @('txt', 'csv', 'docx', 'xlsx', 'pptx', 'pdf', 'png', 'md')
+foreach ($row in $rows) {
+    if ($row.fixture_type -notin $allowedTypes) {
+        Write-Host "[FAIL] Invalid fixture_type: $($row.fixture_type)" -ForegroundColor Red
+        exit 2
+    }
+    if ($row.classification -notin @('normal', 'risk')) {
+        Write-Host "[FAIL] Invalid classification: $($row.classification)" -ForegroundColor Red
+        exit 2
+    }
+    if ($row.classification -eq 'normal' -and $row.expected_outcome -ne 'PARSED') {
+        Write-Host "[FAIL] Normal fixture must expect PARSED: $($row.file_name)" -ForegroundColor Red
+        exit 2
+    }
+    if ($row.classification -eq 'risk' -and $row.expected_outcome -eq 'PARSED') {
+        Write-Host "[FAIL] Risk fixture must declare a rejection code: $($row.file_name)" -ForegroundColor Red
+        exit 2
+    }
 }
 
 $passCount = 0
-$failList  = New-Object System.Collections.Generic.List[string]
+$failList = New-Object System.Collections.Generic.List[string]
+$rootPrefix = $Root.TrimEnd('\', '/') + [System.IO.Path]::DirectorySeparatorChar
 
 foreach ($row in $rows) {
-    $rel    = $row.file_path
-    $target = Join-Path $Root $rel
+    $relative = $row.file_path
+    $target = [System.IO.Path]::GetFullPath((Join-Path $Root $relative))
 
-    if (-not (Test-Path -LiteralPath $target)) {
-        Write-Host ("[FAIL] {0}  ->  文件缺失" -f $rel) -ForegroundColor Red
-        $failList.Add("$rel  文件缺失")
+    if (-not $target.StartsWith(
+        $rootPrefix,
+        [System.StringComparison]::OrdinalIgnoreCase
+    )) {
+        Write-Host ("[FAIL] {0} -> outside fixture root" -f $relative) -ForegroundColor Red
+        $failList.Add("$relative outside fixture root")
         continue
     }
 
-    $item       = Get-Item -LiteralPath $target
-    $actualHash = (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash.ToLowerInvariant()
-    $expectHash = $row.sha256_hash.ToLowerInvariant()
-    $actualSize = [int64]$item.Length
-    $expectSize = [int64]$row.file_size
+    if (-not (Test-Path -LiteralPath $target -PathType Leaf)) {
+        Write-Host ("[FAIL] {0} -> file missing" -f $relative) -ForegroundColor Red
+        $failList.Add("$relative file missing")
+        continue
+    }
 
-    if ($actualHash -eq $expectHash -and $actualSize -eq $expectSize) {
+    $item = Get-Item -LiteralPath $target
+    $actualHash = (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash.ToLowerInvariant()
+    $expectedHash = $row.sha256_hash.ToLowerInvariant()
+    $actualSize = [int64]$item.Length
+    $expectedSize = [int64]$row.file_size
+
+    if ($expectedHash -notmatch '^[0-9a-f]{64}$') {
+        Write-Host ("[FAIL] {0} -> invalid manifest hash" -f $relative) -ForegroundColor Red
+        $failList.Add("$relative invalid manifest hash")
+        continue
+    }
+
+    if ($actualHash -eq $expectedHash -and $actualSize -eq $expectedSize) {
         $passCount++
-        Write-Host ("[PASS] {0}  hash={1}...  {2} B" -f $rel, $actualHash.Substring(0, 16), $actualSize) -ForegroundColor Green
+        Write-Host ("[PASS] {0} hash={1}... {2} B" -f $relative, $actualHash.Substring(0, 16), $actualSize) -ForegroundColor Green
     }
     else {
         $reasons = @()
-        if ($actualHash -ne $expectHash) { $reasons += "哈希不符（实际 $actualHash，期望 $expectHash）" }
-        if ($actualSize -ne $expectSize) { $reasons += "大小不符（实际 $actualSize B，期望 $expectSize B）" }
-        $msg = "$rel  " + ($reasons -join '；')
-        Write-Host ("[FAIL] {0}" -f $msg) -ForegroundColor Red
-        $failList.Add($msg)
+        if ($actualHash -ne $expectedHash) {
+            $reasons += "hash expected=$expectedHash actual=$actualHash"
+        }
+        if ($actualSize -ne $expectedSize) {
+            $reasons += "size expected=$expectedSize actual=$actualSize"
+        }
+        $message = "$relative " + ($reasons -join '; ')
+        Write-Host ("[FAIL] {0}" -f $message) -ForegroundColor Red
+        $failList.Add($message)
     }
 }
 
 Write-Host ''
-Write-Host ("校验结果：共 {0} 条，通过 {1} 条，失败 {2} 条" -f $rows.Count, $passCount, $failList.Count)
-
+Write-Host ("Fixture verification: total {0}, passed {1}, failed {2}" -f $rows.Count, $passCount, $failList.Count)
 if ($failList.Count -eq 0) {
-    Write-Host '[OK] 夹具与清单完全一致，可用于联调 / 回归测试。' -ForegroundColor Green
+    Write-Host '[OK] Fixture bytes match hash-manifest.csv.' -ForegroundColor Green
     exit 0
 }
 
-Write-Host '[NG] 存在不一致，夹具已被改动或损坏，禁止用于回归测试。' -ForegroundColor Red
-Write-Host '失败明细：'
+Write-Host '[NG] Fixture bytes differ from hash-manifest.csv.' -ForegroundColor Red
 $failList | ForEach-Object { Write-Host "  - $_" -ForegroundColor Red }
 exit 1

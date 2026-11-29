@@ -1,0 +1,12 @@
+{
+    "fixture":  "pdf-minimal-v02.pdf",
+    "format":  "pdf",
+    "fileSize":  581407,
+    "fileSha256":  "6b22904a7de5b77bf40598c37e94e01771485e1b900651b58bf50af7009f8056",
+    "assertions":  {
+                       "pages":  1,
+                       "hasTextOperators":  true,
+                       "isEncrypted":  false,
+                       "hasImages":  true
+                   }
+}

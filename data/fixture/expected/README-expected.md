@@ -1,17 +1,17 @@
 # expected/：预期结果基准（T45 交付物）
 
 > 对应任务：T45（DI1）补齐核心文档固定夹具和预期结果。
-> 本目录存的不是夹具本体，而是**每个夹具解析后应当得到的客观特征**，供后端/解析工具回归比对。
+> 本目录存的不是夹具本体，而是每个 normal 夹具解析后应当得到的客观特征；risk 夹具的稳定拒绝状态记录在 `hash-manifest.csv`。
 
 ## 文件
 
 | 文件 | 作用 |
 | --- | --- |
-| `_extract.ps1` | 抽取器：7 类格式的客观特征（纯本地，无第三方库） |
-| `build-expected.ps1` | 生成基准（夹具变了才重跑） |
-| `verify-expected.ps1` | 校验：当前夹具 vs 基准，返回码 0/1/2 |
-| `expected-manifest.csv` | 汇总清单，一行一个夹具，断言全部展开 |
-| `*-minimal-v01.expected.json` | 每个夹具一份基准（共 7 份） |
+| `_extract.ps1` | 抽取器：normal 格式的客观特征（纯本地，无第三方库） |
+| `build-expected.ps1` | 从 manifest 为所有 normal 夹具生成确定性基准 |
+| `verify-expected.ps1` | 校验全部 normal 夹具与基准，返回码 0/1/2 |
+| `expected-manifest.csv` | 汇总清单，一行一个 normal 夹具，断言全部展开 |
+| `*.expected.json` | 每个 normal 夹具一份基准 |
 
 ## 用法
 
@@ -29,7 +29,7 @@ powershell -NoProfile -File .\data\fixture\expected\build-expected.ps1
 
 | 格式 | 断言项 |
 | --- | --- |
-| txt | 行数、字符数、正文 SHA-256、首行预览 |
+| txt / md | 行数、字符数、正文 SHA-256、首行预览 |
 | csv | 数据行数、列数、表头名、首行值哈希 |
 | docx | 段落数、正文长度、正文 SHA-256、正文预览 |
 | xlsx | Sheet 数、Sheet 名、used range、单元格数、共享字符串条数 |
@@ -39,6 +39,7 @@ powershell -NoProfile -File .\data\fixture\expected\build-expected.ps1
 
 ## 注意
 
-1. 基准只描述**可复现的客观事实**，不写主观描述文字。
-2. 夹具与基准必须成对提交；`backend/tests/test_fixture_manifest.py` 会校验“每个夹具都有对应基准且大小一致”。
-3. 本目录不要放进 `samples/`，`samples/` 只放夹具本体。
+1. 基准只描述**可复现的客观事实**，不写主观描述文字，也不保存生成时间。
+2. normal 夹具与基准必须成对提交；risk 夹具通过 `classification=risk` 和 `expected_outcome` 表达预期。
+3. 生成文件统一使用 LF，避免 Windows 与 Linux 产生无意义 diff。
+4. 本目录不要放进 `samples/`，`samples/` 只放夹具本体。

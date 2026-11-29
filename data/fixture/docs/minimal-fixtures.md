@@ -2,20 +2,17 @@
 
 > 适用范围：前端组、后端组、数据与联调组共用。
 > 全部夹具为本地固化样例，**支持断网执行，不访问任何外部网络资源**。
-> `v01` 已按业务方真实文档替换内容（文件名沿用原命名规则），预期结果见 `expected/`。
+> `v01` 保留原始基线；真实文档升级为 `v02`。每类格式另有一个风险样例，预期结果见 `expected/` 或 manifest 的 `expected_outcome`。
 
 ## 1. 目录结构
 
 ```
 data/fixture/
-├── samples/                  # 7 个基准样例（只读）
-│   ├── txt-minimal-v01.txt
-│   ├── csv-minimal-v01.csv
-│   ├── docx-minimal-v01.docx
-│   ├── xlsx-minimal-v01.xlsx
-│   ├── pptx-minimal-v01.pptx
-│   ├── pdf-minimal-v01.pdf
-│   └── png-minimal-v01.png
+├── samples/                  # 只读基准和风险样例
+│   ├── *-minimal-v01.*       # 原始基线
+│   ├── *-minimal-v02.*       # 当前真实文档
+│   ├── md-minimal-v01.md
+│   └── badcases/             # 每类格式的风险样例
 ├── expected/                 # 预期结果基准（T45 交付物）
 │   ├── *.expected.json
 │   ├── expected-manifest.csv
@@ -29,9 +26,9 @@ data/fixture/
     └── minimal-fixtures.md
 ```
 
-后续扩展目录（需要时新建，不要塞进 `samples/`）：
+目录约定：
 
-- `samples/badcases/`：异常夹具（损坏、乱码、超大、加密、空文件）
+- `samples/badcases/`：每类格式的损坏、乱码等风险夹具
 - `transform/`：转换样例
 
 ## 2. 命名规范（强制）
@@ -42,7 +39,7 @@ data/fixture/
 
 | 段 | 取值 |
 | --- | --- |
-| 类型 | `txt` / `csv` / `docx` / `xlsx` / `pptx` / `pdf` / `png` |
+| 类型 | `txt` / `csv` / `docx` / `xlsx` / `pptx` / `pdf` / `png` / `md` |
 | 用途 | `minimal`（基准）、`long`（长文本）、`broken`（损坏）、`utf8bom` / `gbk`（编码测试） |
 | 版本 | `v01`、`v02`…… 两位数字 |
 
@@ -66,6 +63,9 @@ data/fixture/
 | `sha256_hash` | 当前文件的 SHA-256（64 位小写十六进制） |
 | `file_size` | 字节数 |
 | `format` | 编码 / 容器格式 |
+| `fixture_type` | 规范格式类型，取值与命名前缀一致 |
+| `classification` | `normal` 或 `risk` |
+| `expected_outcome` | normal 为 `PARSED`；risk 为稳定的拒绝码 |
 | `source` | 来源：本地固化，不含网络下载依赖 |
 | `scale` | 数据规模（多少行、几页、多大） |
 | `version` | 版本号 |
@@ -85,19 +85,33 @@ powershell -NoProfile -File .\data\fixture\expected\build-expected.ps1
 ```
 
 返回码：`0` 全部一致 / `1` 有不一致 / `2` 清单或基准缺失。
-CI 还会执行 `uv run pytest backend/tests/test_fixture_manifest.py`，对清单、哈希、文件格式以及与 `expected/` 基准的一致性做离线验证。
+CI 会执行 Python 夹具测试，并在 Windows PowerShell 下直接运行两个校验脚本。
 
 ## 6. 各夹具的预期定位
 
 | 夹具 | 实际内容 | 测什么 |
 | --- | --- | --- |
-| `txt-minimal-v01.txt` | 真实短文本，2859 B | 文件读取、文本分片、RAG 入库、前端预览 |
-| `csv-minimal-v01.csv` | 1034 行×6 列，57924 B | 表格解析、字段抽取、结构化工具调用 |
-| `docx-minimal-v01.docx` | 真实多段落文档（已去外链） | docx 解析、文本抽取、文档工具 |
-| `xlsx-minimal-v01.xlsx` | 单 Sheet 工作簿，29380 B | 表格解析、单元格读取、导出校验基准 |
-| `pptx-minimal-v01.pptx` | 2 页演示文稿，895489 B | PPT 文本抽取、文档解析 |
-| `pdf-minimal-v01.pdf` | 单页真实版面，581407 B | PDF 文本提取、RAG 检索基准 |
-| `png-minimal-v01.png` | 1280×853，2069007 B | 图片上传、前端预览、本地 OCR |
+| `txt-minimal-v02.txt` | 真实短文本，2859 B | 文件读取、文本分片、RAG 入库、前端预览 |
+| `csv-minimal-v02.csv` | 1034 行×6 列，57924 B | 表格解析、字段抽取、结构化工具调用 |
+| `docx-minimal-v02.docx` | 真实多段落文档（已去外链） | docx 解析、文本抽取、文档工具 |
+| `xlsx-minimal-v02.xlsx` | 单 Sheet 工作簿，29380 B | 表格解析、单元格读取、导出校验基准 |
+| `pptx-minimal-v02.pptx` | 2 页演示文稿，895489 B | PPT 文本抽取、文档解析 |
+| `pdf-minimal-v02.pdf` | 单页真实版面，581407 B | PDF 文本提取、RAG 检索基准 |
+| `png-minimal-v02.png` | 1280×853，2069007 B | 图片上传、前端预览、本地 OCR |
+| `md-minimal-v01.md` | 标题、段落和表格 | Markdown 解析与安全渲染 |
+
+### 风险样例
+
+| 夹具 | 预期状态 |
+| --- | --- |
+| `badcases/txt-gbk-v01.txt` | `UNSUPPORTED_ENCODING` |
+| `badcases/csv-broken-v01.csv` | `MALFORMED_CSV` |
+| `badcases/docx-broken-v01.docx` | `INVALID_OOXML` |
+| `badcases/xlsx-broken-v01.xlsx` | `INVALID_OOXML` |
+| `badcases/pptx-broken-v01.pptx` | `INVALID_OOXML` |
+| `badcases/pdf-broken-v01.pdf` | `INVALID_PDF` |
+| `badcases/png-broken-v01.png` | `INVALID_PNG` |
+| `badcases/md-gbk-v01.md` | `UNSUPPORTED_ENCODING` |
 
 ## 7. 新增夹具流程
 

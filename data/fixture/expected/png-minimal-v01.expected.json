@@ -1,12 +1,11 @@
 {
-  "fixture": "png-minimal-v01.png",
-  "format": "png",
-  "fileSize": 2069007,
-  "fileSha256": "8584304e18b4a91746ce5cf4564727efe7aa751a2c023545903216c68cde802b",
-  "generatedAt": "2026-11-29 13:47:28",
-  "assertions": {
-    "width": 1280,
-    "height": 853,
-    "pixelFormat": "Format24bppRgb"
-  }
+    "fixture":  "png-minimal-v01.png",
+    "format":  "png",
+    "fileSize":  3035,
+    "fileSha256":  "d5a5125db7e9d0c670b335f48310b7f1463cdcaf895dc80eee292da8cf2113cb",
+    "assertions":  {
+                       "width":  200,
+                       "height":  100,
+                       "pixelFormat":  "Format24bppRgb"
+                   }
 }

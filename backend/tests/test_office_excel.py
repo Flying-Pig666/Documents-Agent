@@ -3,7 +3,9 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
+from typing import Any
 
 import openpyxl
 import pytest
@@ -12,7 +14,12 @@ from openpyxl.chart import BarChart, Reference
 from backend.app.office.excel_tools import excel_read_summary
 
 ROOT = Path(__file__).resolve().parents[2]
-FIXTURE_XLSX = ROOT / "data" / "fixture" / "samples" / "xlsx-minimal-v01.xlsx"
+FIXTURE_XLSX = ROOT / "data" / "fixture" / "samples" / "xlsx-minimal-v02.xlsx"
+EXPECTED_XLSX = ROOT / "data" / "fixture" / "expected" / "xlsx-minimal-v02.expected.json"
+
+
+def _expected_xlsx() -> dict[str, Any]:
+    return json.loads(EXPECTED_XLSX.read_text(encoding="utf-8"))
 
 
 @pytest.fixture()
@@ -48,9 +55,17 @@ def test_read_summary_success(xlsx_path: Path) -> None:
 
 def test_read_summary_uses_shared_fixture() -> None:
     result = excel_read_summary(str(FIXTURE_XLSX))
+    expected = _expected_xlsx()
+    assertions = expected["assertions"]
 
     assert result["code"] == 0, result["msg"]
-    assert result["data"]["total_sheets"] == 1
+    data = result["data"]
+    assert data["file_hash"] == expected["fileSha256"]
+    assert data["total_sheets"] == assertions["sheets"]
+    assert [sheet["name"] for sheet in data["sheets"]] == assertions[
+        "sheetNames"
+    ].split("|")
+    assert data["sheets"][0]["dimensions"] == assertions["dimension"]
 
 
 def test_read_summary_reports_charts_and_formula_cells(tmp_path: Path) -> None:

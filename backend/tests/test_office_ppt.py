@@ -1,4 +1,4 @@
-# pyright: reportMissingTypeStubs=false, reportAttributeAccessIssue=false, reportOptionalMemberAccess=false, reportGeneralTypeIssues=false, reportArgumentType=false
+# pyright: reportMissingTypeStubs=false, reportAttributeAccessIssue=false, reportOptionalMemberAccess=false, reportGeneralTypeIssues=false, reportArgumentType=false, reportUnusedFunction=false
 """BE3 PPT 工具单元测试。"""
 
 from __future__ import annotations
@@ -12,8 +12,8 @@ from pptx import Presentation
 from backend.app.office.ppt_tools import ppt_extract_text
 
 ROOT = Path(__file__).resolve().parents[2]
-FIXTURE_PPTX = ROOT / "data" / "fixture" / "samples" / "pptx-minimal-v01.pptx"
-EXPECTED_PPTX = ROOT / "data" / "fixture" / "expected" / "pptx-minimal-v01.expected.json"
+FIXTURE_PPTX = ROOT / "data" / "fixture" / "samples" / "pptx-minimal-v02.pptx"
+EXPECTED_PPTX = ROOT / "data" / "fixture" / "expected" / "pptx-minimal-v02.expected.json"
 
 
 def _expected_pptx() -> dict[str, object]:
@@ -76,8 +76,10 @@ def test_extract_text_success(pptx_path: Path) -> None:
 
 def test_extract_text_uses_shared_fixture() -> None:
     result = ppt_extract_text(str(FIXTURE_PPTX))
+    expected = json.loads(EXPECTED_PPTX.read_text(encoding="utf-8"))
     assert result["code"] == 0, result["msg"]
-    assert result["data"]["slide_count"] == _expected_pptx()["slides"]
+    assert result["data"]["file_hash"] == expected["fileSha256"]
+    assert result["data"]["slide_count"] == expected["assertions"]["slides"]
 
 
 def test_extract_text_missing_file(tmp_path: Path) -> None:
