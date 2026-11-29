@@ -1,12 +1,31 @@
 {
     "fixture":  "pdf-minimal-v02.pdf",
     "format":  "pdf",
+    "classification":  "normal",
+    "expectedOutcome":  "PARSED",
     "fileSize":  581407,
     "fileSha256":  "6b22904a7de5b77bf40598c37e94e01771485e1b900651b58bf50af7009f8056",
+    "locatorSchemaVersion":  1,
     "assertions":  {
                        "pages":  1,
                        "hasTextOperators":  true,
                        "isEncrypted":  false,
                        "hasImages":  true
-                   }
+                   },
+    "locators":  [
+                     {
+                         "kind":  "text_span",
+                         "locator":  {
+                                         "page_number":  1,
+                                         "page_index":  0,
+                                         "bbox":  [
+                                                      44.93,
+                                                      34.19,
+                                                      567.07,
+                                                      54.85
+                                                  ],
+                                         "reading_order":  0
+                                     }
+                     }
+                 ]
 }

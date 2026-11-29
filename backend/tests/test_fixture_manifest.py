@@ -85,9 +85,13 @@ OOXML_REQUIRED_PARTS = {
 class Snapshot(TypedDict):
     fixture: str
     format: str
+    classification: str
+    expectedOutcome: str
+    locatorSchemaVersion: int
     fileSize: int
     fileSha256: str
     assertions: dict[str, object]
+    locators: list[dict[str, object]]
 
 
 def _manifest_rows() -> list[dict[str, str]]:
@@ -219,6 +223,19 @@ def test_expected_snapshots_match_normal_fixture_bytes() -> None:
         assert "generatedAt" not in snapshot
 
 
+def test_every_fixture_snapshot_has_status_and_locators() -> None:
+    for row in _manifest_rows():
+        snapshot = _expected_snapshot(row["file_name"])
+
+        assert snapshot["fixture"] == row["file_name"]
+        assert snapshot["format"] == row["fixture_type"]
+        assert snapshot["classification"] == row["classification"]
+        assert snapshot["expectedOutcome"] == row["expected_outcome"]
+        assert snapshot["locatorSchemaVersion"] == 1
+        assert snapshot["locators"]
+        assert all(locator.get("kind") for locator in snapshot["locators"])
+
+
 def test_legacy_xlsx_snapshot_contains_sheet_metadata() -> None:
     assertions = _expected_snapshot("xlsx-minimal-v01.xlsx")["assertions"]
 
@@ -231,19 +248,23 @@ def test_expected_manifest_matches_committed_snapshots() -> None:
     with EXPECTED_MANIFEST_PATH.open(encoding="utf-8", newline="") as manifest:
         rows = list(csv.DictReader(manifest))
 
-    normal_rows = [
-        row for row in _manifest_rows() if row["classification"] == "normal"
-    ]
+    fixture_rows = _manifest_rows()
     assert {row["fixture_file"] for row in rows} == {
-        row["file_name"] for row in normal_rows
+        row["file_name"] for row in fixture_rows
     }
 
     for row in rows:
         snapshot = _expected_snapshot(row["fixture_file"])
+        fixture_row = next(
+            item for item in fixture_rows if item["file_name"] == row["fixture_file"]
+        )
         assert row["expected_json"] == _expected_path(row["fixture_file"]).name
         assert row["fixture_type"] == snapshot["format"]
+        assert row["classification"] == fixture_row["classification"]
+        assert row["expected_outcome"] == fixture_row["expected_outcome"]
         assert int(row["file_size"]) == snapshot["fileSize"]
         assert row["file_sha256"] == snapshot["fileSha256"]
+        assert int(row["locator_count"]) == len(snapshot["locators"])
         assert row["assertions"]
 
 

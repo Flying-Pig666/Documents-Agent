@@ -1,12 +1,26 @@
 {
     "fixture":  "txt-minimal-v01.txt",
     "format":  "txt",
+    "classification":  "normal",
+    "expectedOutcome":  "PARSED",
     "fileSize":  68,
     "fileSha256":  "2192fb42a30403987ab9b7ae3d47e197d0fc0fb73dd4923e24dc7242480e4926",
+    "locatorSchemaVersion":  1,
     "assertions":  {
                        "lines":  1,
                        "textLength":  28,
                        "textSha256":  "2192fb42a30403987ab9b7ae3d47e197d0fc0fb73dd4923e24dc7242480e4926",
                        "preview":  "Agent最小文本样例，用于读取、分片与RAG入库测试。"
-                   }
+                   },
+    "locators":  [
+                     {
+                         "kind":  "line",
+                         "locator":  {
+                                         "line":  1,
+                                         "char_start":  0,
+                                         "char_end":  28
+                                     },
+                         "preview":  "Agent最小文本样例"
+                     }
+                 ]
 }

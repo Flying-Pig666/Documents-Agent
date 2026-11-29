@@ -34,8 +34,8 @@ data/fixture/
 1. `samples/`：只读的固定格式样例。`v01` 保留原始基线，真实文档升级为 `v02`；`badcases/` 保存风险样例。
 2. `hash-manifest.csv`：记录文件路径、SHA-256、大小、格式、分类、预期状态和用途。
 3. `verify.ps1`：手工快速校验夹具字节。
-4. `expected/`：每个 normal 夹具的预期解析结果基准；风险夹具的拒绝状态记录在 `hash-manifest.csv`。
-5. `backend/tests/test_fixture_manifest.py`：CI 中执行的离线完整性测试（清单、哈希、版本、正常/风险覆盖和预期快照一致性）。
+4. `expected/`：每个夹具的预期状态、解析特征和格式定位器；risk 失败位置也在 `locators.json` 中固定。
+5. `backend/tests/test_fixture_manifest.py` 和 `test_fixture_locators.py`：CI 中校验哈希、版本、正常/风险覆盖、快照和真实解析定位器。
 6. `cases/`、`transform/`：后续评测集、转换样例目录。
 
 ## 校验命令
@@ -54,7 +54,7 @@ uv run pytest backend/tests/test_fixture_manifest.py
 ## 协作规则
 
 - 已发布样例不得原地修改；需要变更时新增版本并保留旧文件。
-- 修改样例后必须同步更新 `hash-manifest.csv`，并重跑 `build-expected.ps1` 更新 normal 基准。
+- 修改样例后必须同步更新 `hash-manifest.csv`、`expected/locators.json`，并重跑 `build-expected.ps1`。
 - 每类格式必须同时保留 normal 与 risk 样例，risk 行必须提供稳定的 `expected_outcome`。
 - 提交前运行 `uv run pytest backend/tests/test_fixture_manifest.py`。
 - 需要手工排查时运行 `powershell -File .\data\fixture\verify.ps1`。

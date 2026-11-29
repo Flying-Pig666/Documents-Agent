@@ -1,11 +1,25 @@
 {
     "fixture":  "png-minimal-v02.png",
     "format":  "png",
+    "classification":  "normal",
+    "expectedOutcome":  "PARSED",
     "fileSize":  2069007,
     "fileSha256":  "8584304e18b4a91746ce5cf4564727efe7aa751a2c023545903216c68cde802b",
+    "locatorSchemaVersion":  1,
     "assertions":  {
                        "width":  1280,
                        "height":  853,
                        "pixelFormat":  "Format24bppRgb"
-                   }
+                   },
+    "locators":  [
+                     {
+                         "kind":  "image_region",
+                         "locator":  {
+                                         "x":  0,
+                                         "y":  0,
+                                         "width":  1280,
+                                         "height":  853
+                                     }
+                     }
+                 ]
 }

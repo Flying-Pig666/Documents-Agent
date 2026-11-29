@@ -1,0 +1,23 @@
+{
+    "fixture":  "csv-broken-v01.csv",
+    "format":  "csv",
+    "classification":  "risk",
+    "expectedOutcome":  "MALFORMED_CSV",
+    "fileSize":  24,
+    "fileSha256":  "0eec86051cdffb6c51cf03c6713ab88524192582f53b00abf4b34c53009c9e8c",
+    "locatorSchemaVersion":  1,
+    "assertions":  {
+                       "riskCode":  "MALFORMED_CSV"
+                   },
+    "locators":  [
+                     {
+                         "kind":  "record",
+                         "locator":  {
+                                         "line":  2,
+                                         "char_start":  10,
+                                         "char_end":  22
+                                     },
+                         "reason":  "MALFORMED_CSV"
+                     }
+                 ]
+}
