@@ -12,6 +12,7 @@ This is T19. Correctness rests on the database, never on process memory
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, cast
@@ -205,7 +206,11 @@ class LeaseManager:
             )
             session.commit()
 
-    def recover_expired_leases(self) -> tuple[RecoveredTask, ...]:
+    def recover_expired_leases(
+        self,
+        *,
+        on_recovered: Callable[[Session, RecoveredTask], None] | None = None,
+    ) -> tuple[RecoveredTask, ...]:
         """Turn every expired active task into ``interrupted``.
 
         Published artifacts, uploaded files and validation evidence are left
@@ -228,7 +233,10 @@ class LeaseManager:
             ).all()
             recovered: list[RecoveredTask] = []
             for task in expired:
-                recovered.append(_interrupt_task(session, task, now))
+                result = _interrupt_task(session, task, now)
+                if on_recovered is not None:
+                    on_recovered(session, result)
+                recovered.append(result)
             if recovered:
                 session.commit()
             return tuple(recovered)
