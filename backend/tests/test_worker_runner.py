@@ -40,10 +40,48 @@ from backend.tests.support.agent_fixtures import (
 
 
 class RecordingExecutor:
-    def __init__(self, outcomes: list[JobExecutionOutcome] | None = None) -> None:
+    """Publishes a fake artifact for delivery jobs so successors can run.
+
+    T59 requires a published artifact before a dependent job is schedulable, so a
+    delivery job that returns success without publishing would block its
+    successor on purpose.
+    """
+
+    def __init__(
+        self,
+        outcomes: list[JobExecutionOutcome] | None = None,
+        *,
+        database: object | None = None,
+    ) -> None:
         self.requests: list[JobExecutionRequest] = []
         self._outcomes = list(outcomes or [])
+        self._database = database
         self.completed = 0
+
+    def _publish(self, request: JobExecutionRequest) -> None:
+        if self._database is None:
+            return
+        sessions = self._database.sessions
+        with sessions() as session:
+            artifact = Artifact(
+                task_id=request.task_id,
+                turn_id=request.turn_id,
+                job_id=request.job_id,
+                kind="result",
+                format=request.target_format or "docx",
+                relative_path=f"tasks/{request.task_id}/artifacts/{request.job_id}.bin",
+                sha256="f" * 64,
+                size_bytes=8,
+                state="published",
+                is_latest_working=False,
+                metadata_json={},
+            )
+            session.add(artifact)
+            session.flush()
+            job = session.get(Job, request.job_id)
+            if job is not None:
+                job.result_artifact_id = artifact.id
+            session.commit()
 
     async def execute(self, request: JobExecutionRequest) -> JobExecutionOutcome:
         self.requests.append(request)
@@ -51,6 +89,8 @@ class RecordingExecutor:
             outcome = self._outcomes.pop(0)
         else:
             outcome = JobExecutionOutcome.succeeded(f"{request.job_type} 完成")
+        if outcome.status != "failed" and request.job_type != "read":
+            self._publish(request)
         self.completed += 1
         return outcome
 
@@ -412,7 +452,7 @@ async def test_executor_runs_ready_jobs_serially_and_aggregates(
             ),
         },
     )
-    executor = RecordingExecutor()
+    executor = RecordingExecutor(database=database)
 
     result = await _runner(database, clock, gateway, executor=executor).run_once()
 
@@ -506,7 +546,7 @@ async def test_dependent_job_runs_after_its_predecessor(tmp_path: Path) -> None:
             ),
         },
     )
-    executor = RecordingExecutor()
+    executor = RecordingExecutor(database=database)
 
     result = await _runner(database, clock, gateway, executor=executor).run_once()
 
@@ -552,6 +592,7 @@ async def test_failed_predecessor_blocks_the_dependent_job(tmp_path: Path) -> No
     )
     executor = RecordingExecutor(
         [JobExecutionOutcome.failed("TOOL_FAILED", "构建失败")],
+        database=database,
     )
 
     result = await _runner(database, clock, gateway, executor=executor).run_once()
@@ -631,7 +672,7 @@ async def test_lease_loss_mid_dispatch_does_not_finalize_the_task(
             ),
         },
     )
-    executor = RecordingExecutor()
+    executor = RecordingExecutor(database=database)
     lease = LeaseLostAfterOneJob(
         database.sessions,
         clock,

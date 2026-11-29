@@ -50,6 +50,7 @@ from app.scheduling.aggregation import (
 )
 from app.scheduling.capabilities import CapabilityDirectory
 from app.scheduling.errors import DomainError
+from app.scheduling.inputs import materialize_job_inputs, plan_job_row_ids
 from app.scheduling.plan import PlanLimits
 from app.scheduling.readiness import (
     ReadinessUpdate,
@@ -318,24 +319,58 @@ class WorkerRunner:
                 updates=updates,
             )
             session.commit()
+            row_ids = plan_job_row_ids(session, turn_id)
             for job in read_turn_jobs(session, turn_id):
-                if (
+                if not (
                     job.dependency_state == DependencyState.READY.value
                     and job.status == JobStatus.PLANNED.value
                 ):
-                    return ReadyJob(
-                        job_row_id=job.id,
-                        turn_id=job.turn_id,
-                        plan_job_id=str(
-                            job.execution_spec_json.get("plan_job_id", job.id),
+                    continue
+                materialized = materialize_job_inputs(
+                    session,
+                    job=job,
+                    row_ids=row_ids,
+                )
+                if not materialized.ready:
+                    # A successor may not run on an unusable predecessor output:
+                    # block it and keep scanning, so unrelated branches proceed.
+                    job.status = JobStatus.BLOCKED.value
+                    job.dependency_state = DependencyState.BLOCKED.value
+                    job.error_json = {
+                        "code": "JOB_INPUT_UNAVAILABLE",
+                        "message": materialized.blocked_reason,
+                    }
+                    append_event(
+                        session,
+                        task_id=task_id,
+                        turn_id=turn_id,
+                        job_id=job.id,
+                        event_type="job.blocked",
+                        severity="error",
+                        message=materialized.blocked_reason
+                        or "前驱产物不可用，Job 被阻塞",
+                        data=JobBlockedEventData(
+                            blocked_reason=materialized.blocked_reason
+                            or "前驱产物不可用",
                         ),
-                        job_type=job.job_type,
-                        goal=job.goal,
-                        artifact_slot=job.artifact_slot,
-                        target_format=job.target_format,
-                        execution_spec=dict(job.execution_spec_json),
-                        attempt_count=job.attempt_count,
+                        created_at=self._clock.now(),
                     )
+                    session.commit()
+                    continue
+                session.commit()
+                return ReadyJob(
+                    job_row_id=job.id,
+                    turn_id=job.turn_id,
+                    plan_job_id=str(
+                        job.execution_spec_json.get("plan_job_id", job.id),
+                    ),
+                    job_type=job.job_type,
+                    goal=job.goal,
+                    artifact_slot=job.artifact_slot,
+                    target_format=job.target_format,
+                    execution_spec=dict(job.execution_spec_json),
+                    attempt_count=job.attempt_count,
+                )
         return None
 
     def _open_attempt(
