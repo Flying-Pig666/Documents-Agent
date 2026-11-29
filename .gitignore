@@ -5,6 +5,9 @@ __pycache__/
 .ruff_cache/
 .superpowers/
 node_modules/
+tests/.artifacts/
+tests/test-results/
+tests/playwright-report/
 frontend/dist/
 data/*
 !data/.gitkeep

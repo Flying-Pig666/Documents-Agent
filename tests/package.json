@@ -4,6 +4,7 @@
   "private": true,
   "scripts": {
     "test": "playwright test",
+    "typecheck": "tsc --noEmit",
     "test:ui": "playwright test --ui",
     "report": "playwright show-report"
   },
