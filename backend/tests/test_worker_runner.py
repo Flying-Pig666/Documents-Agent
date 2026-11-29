@@ -229,6 +229,71 @@ def test_open_attempt_uses_persisted_max_after_previous_crash(
     assert list(attempt_numbers) == [1, 2]
 
 
+def test_successful_retry_clears_previous_job_error(tmp_path: Path) -> None:
+    database = prepare_database(tmp_path)
+    clock = fixed_clock()
+    task_id, turn_id, _ = create_task_with_turn(database.sessions)
+    with database.sessions() as session:
+        job = Job(
+            task_id=task_id,
+            turn_id=turn_id,
+            plan_index=0,
+            job_type="convert",
+            goal="Convert the file",
+            status=JobStatus.FAILED.value,
+            dependency_state="ready",
+            execution_spec_json={"plan_job_id": "convert-1"},
+            error_json={"code": "TOOL_FAILED", "message": "first attempt failed"},
+        )
+        session.add(job)
+        session.flush()
+        attempt = JobAttempt(
+            job_id=job.id,
+            attempt_no=2,
+            status="running",
+        )
+        session.add(attempt)
+        session.flush()
+        job_id = job.id
+        attempt_id = attempt.id
+        session.commit()
+
+    runner = _runner(database, clock, FakeModelGateway(responses={}))
+    claimed = ClaimedTask(
+        task_id=task_id,
+        turn_id=turn_id,
+        worker_id="worker-test",
+        lease_expires_at=clock.now() + timedelta(seconds=60),
+    )
+    ready = ReadyJob(
+        job_row_id=job_id,
+        turn_id=turn_id,
+        plan_job_id="convert-1",
+        job_type="convert",
+        goal="Convert the file",
+        artifact_slot=None,
+        target_format="pdf",
+        execution_spec={"plan_job_id": "convert-1"},
+        attempt_count=1,
+    )
+
+    runner._record_outcome(
+        claimed,
+        ready,
+        JobExecutionOutcome.succeeded("retry succeeded"),
+        attempt_id,
+    )
+
+    with database.sessions() as session:
+        stored_job = session.get(Job, job_id)
+        stored_attempt = session.get(JobAttempt, attempt_id)
+    assert stored_job is not None
+    assert stored_job.status == JobStatus.SUCCEEDED.value
+    assert stored_job.error_json is None
+    assert stored_attempt is not None
+    assert stored_attempt.status == "succeeded"
+
+
 @pytest.mark.asyncio
 async def test_worker_plans_a_read_task_and_persists_the_dag(tmp_path: Path) -> None:
     database = prepare_database(tmp_path)

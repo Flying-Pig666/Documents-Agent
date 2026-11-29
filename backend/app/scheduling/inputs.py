@@ -22,7 +22,7 @@ from sqlalchemy.orm import Session
 
 from app.api.schemas.tasks import ArtifactState
 from app.infrastructure.db.models.artifact import Artifact
-from app.infrastructure.db.models.job import Job, JobInput
+from app.infrastructure.db.models.job import Job, JobDependency, JobInput
 from app.infrastructure.db.models.task import TaskTurn
 
 PLAN_JOB_ARTIFACT_INPUTS = "job_artifact_inputs"
@@ -99,6 +99,33 @@ def materialize_job_inputs(
 
     created: list[str] = []
     inherited: set[str] = set()
+    dependencies = session.scalars(
+        select(JobDependency).where(JobDependency.job_id == job.id),
+    ).all()
+    for dependency in dependencies:
+        predecessor = session.get(Job, dependency.depends_on_job_id)
+        if predecessor is not None:
+            inherited.update(str(code) for code in predecessor.warning_codes_json)
+
+    existing_inputs = list(
+        session.scalars(
+            select(JobInput).where(
+                JobInput.job_id == job.id,
+                JobInput.input_kind == "artifact",
+            ),
+        ).all(),
+    )
+    existing_by_identity: dict[tuple[str, str, int], JobInput] = {}
+    for existing_input in existing_inputs:
+        metadata = _as_entry(existing_input.metadata_json)
+        if metadata is None:
+            continue
+        identity = (
+            str(metadata.get("plan_job_id", "")),
+            existing_input.role,
+            existing_input.ordinal,
+        )
+        existing_by_identity[identity] = existing_input
 
     for raw_entry in declared:
         entry = _as_entry(raw_entry)
@@ -129,13 +156,8 @@ def materialize_job_inputs(
         ordinal_raw = entry.get("ordinal", 0)
         ordinal = ordinal_raw if isinstance(ordinal_raw, int) else 0
 
-        existing = session.scalars(
-            select(JobInput).where(
-                JobInput.job_id == job.id,
-                JobInput.input_kind == "artifact",
-                JobInput.input_id == artifact.id,
-            ),
-        ).first()
+        identity = (plan_job_id, role, ordinal)
+        existing = existing_by_identity.get(identity)
         if existing is not None:
             # A retry reuses the frozen row instead of re-freezing a new hash.
             existing.metadata_json = {
@@ -159,6 +181,7 @@ def materialize_job_inputs(
         session.add(row)
         session.flush()
         created.append(row.id)
+        existing_by_identity[identity] = row
 
     if inherited:
         job.warning_codes_json = sorted({*job.warning_codes_json, *inherited})
