@@ -1,3 +1,4 @@
+from app.conversion.engine import ConversionRequest, ConversionResult, convert_document
 from app.conversion.registry import (
     ConversionKey,
     ConversionRegistry,
@@ -9,7 +10,10 @@ from app.conversion.registry import (
 __all__ = [
     "ConversionKey",
     "ConversionRegistry",
+    "ConversionRequest",
+    "ConversionResult",
     "ConversionSpec",
     "UnsupportedConversionError",
+    "convert_document",
     "default_conversion_registry",
 ]
