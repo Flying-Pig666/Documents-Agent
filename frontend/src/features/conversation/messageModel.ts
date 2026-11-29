@@ -18,6 +18,13 @@ export interface ConversationNotice {
   timestamp: string;
 }
 
+export interface ConversationMessage {
+  id: string;
+  role: 'assistant' | 'system_notice';
+  content: string;
+  timestamp: string;
+}
+
 export interface TurnMessageGroup {
   turnId: string;
   sequence: number;
@@ -25,11 +32,13 @@ export interface TurnMessageGroup {
   statusLabel: string;
   createdAt: string;
   notices: ConversationNotice[];
+  messages: ConversationMessage[];
 }
 
 export interface ConversationModel {
   groups: TurnMessageGroup[];
   taskNotices: ConversationNotice[];
+  taskMessages: ConversationMessage[];
 }
 
 const TURN_STATUS_LABELS: Record<TurnStatus, string> = {
@@ -240,9 +249,24 @@ export function buildConversationModel(
     statusLabel: getTurnStatusLabel(turn.status),
     createdAt: turn.created_at,
     notices: [],
+    messages: [],
   }));
 
   const taskNotices: ConversationNotice[] = [];
+  const taskMessages: ConversationMessage[] = [];
+
+  for (const message of detail.messages ?? []) {
+    if (message.role === 'user') continue;
+    const visibleMessage: ConversationMessage = {
+      id: `message-${message.message_id}`,
+      role: message.role,
+      content: message.content,
+      timestamp: message.created_at,
+    };
+    const group = groups.find((item) => item.turnId === message.turn_id);
+    if (group) group.messages.push(visibleMessage);
+    else taskMessages.push(visibleMessage);
+  }
 
   for (const event of dedupeEvents(events)) {
     const described = describeExecutionEvent(event, jobsById);
@@ -264,5 +288,5 @@ export function buildConversationModel(
     }
   }
 
-  return { groups, taskNotices };
+  return { groups, taskNotices, taskMessages };
 }

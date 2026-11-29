@@ -19,10 +19,15 @@ export interface InstructionDockProps {
   taskId: string;
   /** 任务正在终态或删除中时禁止继续提交 */
   disabled?: boolean;
+  disabledReason?: string | null;
 }
 
 /** 固定底部指令输入：后续指令追加为新轮次，走 CreateTurnRequest 的 base_refs 契约 */
-export function InstructionDock({ taskId, disabled }: InstructionDockProps) {
+export function InstructionDock({
+  taskId,
+  disabled,
+  disabledReason,
+}: InstructionDockProps) {
   const queryClient = useQueryClient();
   const [value, setValue] = useState('');
   const [submitting, setSubmitting] = useState(false);
@@ -104,9 +109,15 @@ export function InstructionDock({ taskId, disabled }: InstructionDockProps) {
           发送指令
         </Button>
       </div>
-      <p className="instruction-dock__hint">
-        指令会追加到当前任务的新轮次，Ctrl + Enter 发送。
-      </p>
+      {disabled && disabledReason ? (
+        <p className="instruction-dock__disabled" role="status">
+          {disabledReason}
+        </p>
+      ) : (
+        <p className="instruction-dock__hint">
+          指令会追加到当前任务的新轮次，Ctrl + Enter 发送。
+        </p>
+      )}
     </div>
   );
 }

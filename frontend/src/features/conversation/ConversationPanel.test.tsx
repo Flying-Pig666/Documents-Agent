@@ -22,9 +22,14 @@ import type {
 
 type TurnSummary = Schemas['TurnSummary'];
 type JobSummary = Schemas['JobSummary'];
+type MessageSummary = Schemas['MessageSummary'];
+type UploadedFileSummary = Schemas['UploadedFileSummary'];
 
 const taskId = '33333333-3333-3333-3333-333333333333';
 const turnId = '44444444-4444-4444-4444-444444444444';
+const messageId = '88888888-8888-8888-8888-888888888888';
+const uploadId = '99999999-9999-9999-9999-999999999999';
+const fileId = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
 const secondTurnId = '66666666-6666-6666-6666-666666666666';
 const readJobId = '55555555-5555-5555-5555-555555555555';
 const exportJobId = '77777777-7777-7777-7777-777777777777';
@@ -68,6 +73,33 @@ function job(
   };
 }
 
+function message(
+  overrides: Partial<MessageSummary> = {},
+): MessageSummary {
+  return {
+    message_id: messageId,
+    turn_id: turnId,
+    role: 'assistant',
+    content: '读取结果：季度目标已达成。[notes.txt line:1-1]',
+    created_at: createdAt,
+    ...overrides,
+  };
+}
+
+function uploadedFile(
+  overrides: Partial<UploadedFileSummary> = {},
+): UploadedFileSummary {
+  return {
+    file_id: fileId,
+    upload_id: uploadId,
+    original_name: 'notes.txt',
+    format: 'txt',
+    size_bytes: 42,
+    sha256: 'a'.repeat(64),
+    ...overrides,
+  };
+}
+
 function taskDetail(overrides: Partial<TaskDetail> = {}): TaskDetail {
   return {
     task_id: taskId,
@@ -76,6 +108,7 @@ function taskDetail(overrides: Partial<TaskDetail> = {}): TaskDetail {
     current_turn_id: turnId,
     aggregate: {},
     turns: [turnSummary()],
+    messages: [],
     jobs: [
       job(),
       job({
@@ -98,6 +131,20 @@ function taskDetail(overrides: Partial<TaskDetail> = {}): TaskDetail {
     finished_at: null,
     ...overrides,
   };
+}
+
+function completedTaskDetail(overrides: Partial<TaskDetail> = {}): TaskDetail {
+  return taskDetail({
+    status: 'succeeded',
+    turns: [
+      turnSummary({
+        status: 'succeeded',
+        finished_at: createdAt,
+      }),
+    ],
+    finished_at: createdAt,
+    ...overrides,
+  });
 }
 
 function taskSummary(): TaskSummary {
@@ -179,6 +226,20 @@ describe('T23 conversation panel', () => {
     expect(screen.getByText('前驱完成后才会执行')).toBeTruthy();
   });
 
+  it('renders the assistant read answer with source locators', async () => {
+    renderTask(
+      taskDetail({
+        messages: [message()],
+      }),
+    );
+
+    expect(
+      await screen.findByText(
+        '读取结果：季度目标已达成。[notes.txt line:1-1]',
+      ),
+    ).toBeTruthy();
+  });
+
   it('renders进度消息 from cached SSE events for the current turn', async () => {
     const events: ExecutionEvent[] = [
       {
@@ -243,7 +304,7 @@ describe('T23 conversation panel', () => {
           return jsonResponse(created, 202);
         }
         if (url === `/api/v1/tasks/${taskId}`) {
-          return jsonResponse(taskDetail());
+          return jsonResponse(completedTaskDetail());
         }
         return jsonResponse({
           items: [taskSummary()],
@@ -310,7 +371,7 @@ describe('T23 conversation panel', () => {
           return jsonResponse(created, 202);
         }
         if (url === `/api/v1/tasks/${taskId}`) {
-          return jsonResponse(taskDetail());
+          return jsonResponse(completedTaskDetail());
         }
         return jsonResponse({
           items: [taskSummary()],
@@ -413,7 +474,7 @@ describe('T23 conversation panel', () => {
           return jsonResponse(created, 202);
         }
         if (url === `/api/v1/tasks/${taskId}`) {
-          return jsonResponse(taskDetail());
+          return jsonResponse(completedTaskDetail());
         }
         return jsonResponse({
           items: [taskSummary()],
@@ -447,5 +508,105 @@ describe('T23 conversation panel', () => {
           String(input) === `/api/v1/tasks/${taskId}/turns`,
       ),
     ).toHaveLength(1);
+  });
+
+  it('keeps follow-up submission disabled while the current turn is running', async () => {
+    renderTask(taskDetail());
+
+    const textarea = await screen.findByLabelText('继续输入指令');
+    fireEvent.change(textarea, { target: { value: '补充下一步要求' } });
+
+    const button = screen.getByRole('button', { name: /发送指令/ });
+    expect((button as HTMLButtonElement).disabled).toBe(true);
+    expect(
+      screen.getByText('当前轮次完成后才可继续发送指令'),
+    ).toBeTruthy();
+  });
+
+  it('keeps the baseline composer disabled while the current turn is running', async () => {
+    renderTask(
+      taskDetail({
+        uploaded_files: [uploadedFile()],
+      }),
+    );
+
+    const textarea = await screen.findByLabelText('修改指令');
+    fireEvent.change(textarea, { target: { value: '调整 README' } });
+    fireEvent.click(screen.getByRole('checkbox', { name: /notes.txt/ }));
+
+    const button = screen.getByRole('button', { name: '提交修改' });
+    expect((button as HTMLButtonElement).disabled).toBe(true);
+    expect(
+      screen.getByText('当前轮次完成后才可继续发送指令'),
+    ).toBeTruthy();
+  });
+
+  it('allows a read-only follow-up without selecting a baseline', async () => {
+    const created = completedTaskDetail({
+      turns: [
+        turnSummary({ status: 'succeeded', finished_at: createdAt }),
+        turnSummary({
+          turn_id: secondTurnId,
+          sequence: 2,
+          instruction: '总结这份文件的三个要点',
+          task_kinds: ['read'],
+          status: 'queued',
+        }),
+      ],
+    });
+    const fetchMock = vi.fn(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (
+          init?.method === 'POST' &&
+          url === `/api/v1/tasks/${taskId}/turns`
+        ) {
+          return jsonResponse(created, 202);
+        }
+        if (url === `/api/v1/tasks/${taskId}`) {
+          return jsonResponse(
+            completedTaskDetail({ uploaded_files: [uploadedFile()] }),
+          );
+        }
+        return jsonResponse({
+          items: [taskSummary()],
+          next_cursor: null,
+          has_more: false,
+        });
+      },
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(
+      <MemoryRouter initialEntries={[`/tasks/${taskId}`]}>
+        <App />
+      </MemoryRouter>,
+    );
+
+    fireEvent.click(await screen.findByRole('radio', { name: '读取/分析' }));
+    const textarea = await screen.findByLabelText('继续输入指令');
+    fireEvent.change(textarea, {
+      target: { value: '总结这份文件的三个要点' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /发送指令/ }));
+
+    await waitFor(() => {
+      expect(
+        fetchMock.mock.calls.filter(
+          ([input, init]) =>
+            init?.method === 'POST' &&
+            String(input) === `/api/v1/tasks/${taskId}/turns`,
+        ),
+      ).toHaveLength(1);
+    });
+    const postCall = fetchMock.mock.calls.find(
+      ([input, init]) =>
+        init?.method === 'POST' &&
+        String(input) === `/api/v1/tasks/${taskId}/turns`,
+    );
+    expect(JSON.parse(String(postCall?.[1]?.body))).toEqual({
+      instruction: '总结这份文件的三个要点',
+      base_refs: [],
+    });
   });
 });

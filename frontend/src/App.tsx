@@ -36,6 +36,10 @@ import { ResultsPanel } from './features/results/ResultsPanel';
 import { TaskSidebar } from './features/tasks/TaskSidebar';
 import { TaskStatusLabel } from './features/tasks/taskStatus';
 import { ConversationPanel } from './features/conversation/ConversationPanel';
+import {
+  canStartNewTurn,
+  newTurnDisabledReason,
+} from './features/conversation/turnAvailability';
 import { JobTimeline } from './features/jobs/JobTimeline';
 import { FileDock } from './features/uploads/FileDock';
 import type { UploadItem } from './features/uploads/FileDockItem';
@@ -174,7 +178,11 @@ function WorkspacePage({ taskId }: { taskId?: string }) {
                   detail={taskQuery.data}
                   dock={
                     listBaselineCandidates(taskQuery.data).length > 0 ? (
-                      <TurnComposer task={taskQuery.data} />
+                      <TurnComposer
+                        task={taskQuery.data}
+                        disabled={!canStartNewTurn(taskQuery.data)}
+                        disabledReason={newTurnDisabledReason(taskQuery.data)}
+                      />
                     ) : undefined
                   }
                 />

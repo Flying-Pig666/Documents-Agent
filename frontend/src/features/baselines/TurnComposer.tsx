@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react';
 import { SendOutlined } from '@ant-design/icons';
-import { Alert, Button, Input } from 'antd';
+import { Alert, Button, Input, Segmented } from 'antd';
 import { useQueryClient } from '@tanstack/react-query';
 
 import { TASK_EVENT_QUERY_KEYS } from '../../lib/sse/taskEvents';
@@ -18,16 +18,30 @@ import {
 
 export interface TurnComposerProps {
   task: TaskDetail;
+  disabled?: boolean;
+  disabledReason?: string | null;
 }
+
+type TurnMode = 'read' | 'modify';
+
+const TURN_MODE_OPTIONS: { label: string; value: TurnMode }[] = [
+  { label: '读取/分析', value: 'read' },
+  { label: '修改/转换', value: 'modify' },
+];
 
 function newIdempotencyKey(): string {
   if (typeof crypto.randomUUID === 'function') return crypto.randomUUID();
   return `turn-${Date.now()}-${Math.random().toString(36).slice(2)}`;
 }
 
-export function TurnComposer({ task }: TurnComposerProps) {
+export function TurnComposer({
+  task,
+  disabled = false,
+  disabledReason,
+}: TurnComposerProps) {
   const queryClient = useQueryClient();
   const candidates = listBaselineCandidates(task);
+  const [mode, setMode] = useState<TurnMode>('modify');
   const [selected, setSelected] = useState<BaseRef[]>(() =>
     defaultBaselineRefs(candidates),
   );
@@ -36,13 +50,18 @@ export function TurnComposer({ task }: TurnComposerProps) {
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const idempotencyRef = useRef<{ payload: string; key: string } | null>(null);
 
+  const requiresBaseline = mode === 'modify';
   const check = checkBaselineForSubmit({
-    requiresBaseline: true,
+    requiresBaseline,
     selected,
     candidates,
   });
   const trimmedInstruction = instruction.trim();
-  const canSubmit = check.ready && trimmedInstruction.length > 0 && !submitting;
+  const canSubmit =
+    !disabled &&
+    check.ready &&
+    trimmedInstruction.length > 0 &&
+    !submitting;
 
   const submit = async () => {
     if (!canSubmit) return;
@@ -88,15 +107,32 @@ export function TurnComposer({ task }: TurnComposerProps) {
   };
 
   return (
-    <section className="turn-composer" aria-label="继续修改任务">
-      <h2 className="turn-composer__title">继续修改</h2>
+    <section className="turn-composer" aria-label="继续处理任务">
+      <div className="turn-composer__header">
+        <h2 className="turn-composer__title">继续处理</h2>
+        <Segmented
+          aria-label="轮次类型"
+          options={TURN_MODE_OPTIONS}
+          value={mode}
+          disabled={disabled || submitting}
+          onChange={(value) => setMode(value as TurnMode)}
+        />
+      </div>
       <BaselineSelector
         candidates={candidates}
         value={selected}
         onChange={setSelected}
-        requiresBaseline
-        disabled={submitting}
+        requiresBaseline={requiresBaseline}
+        disabled={submitting || disabled}
       />
+      {disabled && disabledReason ? (
+        <Alert
+          className="turn-composer__disabled"
+          type="warning"
+          showIcon
+          message={disabledReason}
+        />
+      ) : null}
       {errorMessage ? (
         <Alert type="error" showIcon message={errorMessage} />
       ) : null}
@@ -108,17 +144,22 @@ export function TurnComposer({ task }: TurnComposerProps) {
         }}
       >
         <label className="turn-composer__label" htmlFor="turn-instruction">
-          修改指令
+          {mode === 'modify' ? '修改指令' : '指令'}
         </label>
         <Input.TextArea
           id="turn-instruction"
+          aria-label="继续输入指令"
           value={instruction}
           onChange={(event) => setInstruction(event.target.value)}
           autoSize={{ minRows: 3, maxRows: 8 }}
           maxLength={8000}
           showCount
-          disabled={submitting}
-          placeholder="说明本轮要修改的内容"
+          disabled={submitting || disabled}
+          placeholder={
+            mode === 'modify'
+              ? '说明本轮要修改的内容'
+              : '说明本轮要读取、分析或生成的内容'
+          }
         />
         <Button
           type="primary"
@@ -126,9 +167,9 @@ export function TurnComposer({ task }: TurnComposerProps) {
           icon={<SendOutlined />}
           loading={submitting}
           disabled={!canSubmit}
-          aria-label="提交修改"
+          aria-label={mode === 'modify' ? '提交修改' : '发送指令'}
         >
-          提交修改
+          {mode === 'modify' ? '提交修改' : '发送指令'}
         </Button>
       </form>
     </section>

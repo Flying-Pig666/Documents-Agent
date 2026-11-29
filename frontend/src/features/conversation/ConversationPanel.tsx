@@ -1,16 +1,16 @@
 import { useQuery } from '@tanstack/react-query';
 import type { ReactNode } from 'react';
 
-import type { ExecutionEvent, TaskDetail, TaskStatus } from '../../lib/api/types';
+import type { ExecutionEvent, TaskDetail } from '../../lib/api/types';
 import { TASK_EVENT_QUERY_KEYS } from '../../lib/sse/taskEvents';
 import { JobTimeline } from '../jobs/JobTimeline';
 import { InstructionDock } from './InstructionDock';
 import { buildConversationModel } from './messageModel';
+import {
+  canStartNewTurn,
+  newTurnDisabledReason,
+} from './turnAvailability';
 import './conversation.css';
-
-const DOCK_DISABLED_STATUSES = new Set<TaskStatus>([
-  'deleting',
-]);
 
 export interface ConversationPanelProps {
   taskId: string;
@@ -39,7 +39,11 @@ export function ConversationPanel({
     staleTime: Infinity,
   });
   const model = buildConversationModel(detail, eventsQuery.data ?? []);
-  const hasContent = model.groups.length > 0 || model.taskNotices.length > 0;
+  const newTurnDisabled = !canStartNewTurn(detail);
+  const hasContent =
+    model.groups.length > 0 ||
+    model.taskNotices.length > 0 ||
+    model.taskMessages.length > 0;
 
   return (
     <div className="conversation">
@@ -73,6 +77,25 @@ export function ConversationPanel({
           </article>
         ) : null}
 
+        {model.groups.length === 0
+          ? model.taskMessages.map((message) => (
+              <article
+                key={message.id}
+                className="conversation-message conversation-message--agent"
+              >
+                <span
+                  className="conversation-message__role"
+                  aria-hidden="true"
+                >
+                  {message.role === 'assistant' ? '助手' : '系统'}
+                </span>
+                <p className="conversation-message__text">
+                  {message.content}
+                </p>
+              </article>
+            ))
+          : null}
+
         {model.groups.map((group) => (
           <section
             key={group.turnId}
@@ -94,6 +117,23 @@ export function ConversationPanel({
               </span>
               <p className="conversation-message__text">{group.instruction}</p>
             </article>
+
+            {group.messages.map((message) => (
+              <article
+                key={message.id}
+                className="conversation-message conversation-message--agent"
+              >
+                <span
+                  className="conversation-message__role"
+                  aria-hidden="true"
+                >
+                  {message.role === 'assistant' ? '助手' : '系统'}
+                </span>
+                <p className="conversation-message__text">
+                  {message.content}
+                </p>
+              </article>
+            ))}
 
             {group.notices.length > 0 ? (
               <article className="conversation-message conversation-message--agent">
@@ -124,7 +164,8 @@ export function ConversationPanel({
         {dock ?? (
           <InstructionDock
             taskId={taskId}
-            disabled={DOCK_DISABLED_STATUSES.has(detail.status)}
+            disabled={newTurnDisabled}
+            disabledReason={newTurnDisabledReason(detail)}
           />
         )}
       </footer>
