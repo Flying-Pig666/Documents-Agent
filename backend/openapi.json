@@ -300,6 +300,83 @@
         "title": "ClarificationRequiredEventData",
         "type": "object"
       },
+      "ConversionCapabilities": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ConversionCapabilityItem"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "version": {
+            "minimum": 1.0,
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "version",
+          "items"
+        ],
+        "title": "ConversionCapabilities",
+        "type": "object"
+      },
+      "ConversionCapabilityItem": {
+        "additionalProperties": false,
+        "properties": {
+          "fidelity": {
+            "enum": [
+              "lossless",
+              "lossy",
+              "visual"
+            ],
+            "title": "Fidelity",
+            "type": "string"
+          },
+          "input_rules": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Input Rules",
+            "type": "array"
+          },
+          "output_rules": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Output Rules",
+            "type": "array"
+          },
+          "source": {
+            "$ref": "#/components/schemas/SupportedFormat"
+          },
+          "target": {
+            "$ref": "#/components/schemas/SupportedFormat"
+          },
+          "validators": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Validators",
+            "type": "array"
+          },
+          "version": {
+            "minimum": 1.0,
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "source",
+          "target",
+          "fidelity",
+          "version"
+        ],
+        "title": "ConversionCapabilityItem",
+        "type": "object"
+      },
       "ConversionFinishedEvent": {
         "additionalProperties": false,
         "properties": {
@@ -3779,6 +3856,27 @@
         "summary": "Get Preview Page",
         "tags": [
           "preview"
+        ]
+      }
+    },
+    "/api/v1/capabilities/conversions": {
+      "get": {
+        "operationId": "list_conversions_api_v1_capabilities_conversions_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConversionCapabilities"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "List Conversions",
+        "tags": [
+          "capabilities"
         ]
       }
     },
