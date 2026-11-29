@@ -4,6 +4,7 @@ import {
   Button,
   ConfigProvider,
   Segmented,
+  Skeleton,
   Tag,
 } from 'antd';
 import {
@@ -30,9 +31,16 @@ import {
 } from './app/shellStore';
 import { appTheme } from './app/theme';
 import { TurnComposer } from './features/baselines/TurnComposer';
+import { listBaselineCandidates } from './features/baselines/baselines';
 import { ResultsPanel } from './features/results/ResultsPanel';
 import { TaskSidebar } from './features/tasks/TaskSidebar';
 import { TaskStatusLabel } from './features/tasks/taskStatus';
+import { ConversationPanel } from './features/conversation/ConversationPanel';
+import {
+  canStartNewTurn,
+  newTurnDisabledReason,
+} from './features/conversation/turnAvailability';
+import { JobTimeline } from './features/jobs/JobTimeline';
 import { FileDock } from './features/uploads/FileDock';
 import type { UploadItem } from './features/uploads/FileDockItem';
 import { getTaskDetail } from './lib/api/client';
@@ -133,7 +141,13 @@ function WorkspacePage({ taskId }: { taskId?: string }) {
               }}
             />
           </div>
-          <div className="panel-content">
+          <div
+            className={
+              taskId && activeView === 'conversation'
+                ? 'panel-content panel-content--conversation'
+                : 'panel-content'
+            }
+          >
             {taskQuery.isError ? (
               <Alert
                 className="task-detail-error"
@@ -153,18 +167,53 @@ function WorkspacePage({ taskId }: { taskId?: string }) {
                 }
               />
             ) : null}
-            {taskId && activeView === 'conversation' && taskQuery.data ? (
-              <TurnComposer task={taskQuery.data} />
-            ) : taskId || activeView !== 'conversation' ? (
+            {!taskId && activeView === 'conversation' ? (
+              <FileDock onItemsChange={uploadItemsChanged} />
+            ) : null}
+
+            {taskId && activeView === 'conversation' ? (
+              taskQuery.data ? (
+                <ConversationPanel
+                  taskId={taskId}
+                  detail={taskQuery.data}
+                  dock={
+                    listBaselineCandidates(taskQuery.data).length > 0 ? (
+                      <TurnComposer
+                        task={taskQuery.data}
+                        disabled={!canStartNewTurn(taskQuery.data)}
+                        disabledReason={newTurnDisabledReason(taskQuery.data)}
+                      />
+                    ) : undefined
+                  }
+                />
+              ) : taskQuery.isError ? null : (
+                <div className="conversation-loading">
+                  <Skeleton active paragraph={{ rows: 6 }} />
+                </div>
+              )
+            ) : null}
+
+            {activeView === 'timeline' ? (
+              taskId && taskQuery.data ? (
+                <JobTimeline jobs={taskQuery.data.jobs ?? []} />
+              ) : (
+                <div className="panel-placeholder">
+                  <div>
+                    <strong>{content.emptyTitle}</strong>
+                    <span>{content.emptyDescription}</span>
+                  </div>
+                </div>
+              )
+            ) : null}
+
+            {activeView === 'results' ? (
               <div className="panel-placeholder">
                 <div>
                   <strong>{content.emptyTitle}</strong>
                   <span>{content.emptyDescription}</span>
                 </div>
               </div>
-            ) : (
-              <FileDock onItemsChange={uploadItemsChanged} />
-            )}
+            ) : null}
           </div>
         </>
       }

@@ -24,6 +24,7 @@ from app.api.schemas.tasks import (
     CreateTurnRequest,
     EventPreview,
     MessageRole,
+    MessageSummary,
     ResultGroupSummary,
     TaskDetail,
     TaskStatus,
@@ -55,8 +56,37 @@ class IdempotencyConflictError(ValueError):
     pass
 
 
+class TaskNotReadyError(ValueError):
+    pass
+
+
 class InvalidCursorError(ValueError):
     pass
+
+
+ACTIVE_TASK_STATUSES = frozenset(
+    {
+        TaskStatus.QUEUED,
+        TaskStatus.RUNNING,
+        TaskStatus.WAITING_DEPENDENCY,
+        TaskStatus.VALIDATING,
+        TaskStatus.REPAIRING,
+        TaskStatus.AWAITING_CLARIFICATION,
+        TaskStatus.DELETING,
+    },
+)
+
+ACTIVE_TURN_STATUSES = frozenset(
+    {
+        TurnStatus.QUEUED,
+        TurnStatus.PLANNING,
+        TurnStatus.AWAITING_CLARIFICATION,
+        TurnStatus.RUNNING,
+        TurnStatus.WAITING_DEPENDENCY,
+        TurnStatus.VALIDATING,
+        TurnStatus.REPAIRING,
+    },
+)
 
 
 class TaskService:
@@ -237,6 +267,19 @@ class TaskService:
             if replay_turn is None or replay_turn.task_id != str(task_id):
                 raise IdempotencyConflictError("幂等键已绑定其他请求")
             return self.get(UUID(replay_turn.task_id))
+        current_turn = (
+            self._session.get(TaskTurn, task.current_turn_id)
+            if task.current_turn_id is not None
+            else None
+        )
+        if (
+            TaskStatus(task.status) in ACTIVE_TASK_STATUSES
+            or (
+                current_turn is not None
+                and TurnStatus(current_turn.status) in ACTIVE_TURN_STATUSES
+            )
+        ):
+            raise TaskNotReadyError("当前轮次尚未结束，不能创建新轮次")
         self._validate_base_refs(task_id, request)
 
         max_sequence = self._session.scalar(
@@ -308,6 +351,11 @@ class TaskService:
             .where(TaskTurn.task_id == str(task_id))
             .order_by(TaskTurn.sequence.asc())
         ).all()
+        messages = self._session.scalars(
+            select(Message)
+            .where(Message.task_id == str(task_id))
+            .order_by(Message.created_at.asc(), Message.id.asc())
+        ).all()
         uploaded_files = self._session.scalars(
             select(UploadedFile)
             .where(UploadedFile.task_id == str(task_id))
@@ -362,6 +410,16 @@ class TaskService:
                     finished_at=as_utc(turn.finished_at),
                 )
                 for turn in turns
+            ],
+            messages=[
+                MessageSummary(
+                    message_id=UUID(message.id),
+                    turn_id=UUID(message.turn_id),
+                    role=MessageRole(message.role),
+                    content=message.content,
+                    created_at=as_utc(message.created_at) or datetime.now(UTC),
+                )
+                for message in messages
             ],
             uploaded_files=[
                 UploadedFileSummary(

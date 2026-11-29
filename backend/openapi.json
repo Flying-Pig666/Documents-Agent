@@ -1454,6 +1454,51 @@
         "type": "object"
       },
       "JsonValue": {},
+      "MessageRole": {
+        "enum": [
+          "user",
+          "assistant",
+          "system_notice"
+        ],
+        "title": "MessageRole",
+        "type": "string"
+      },
+      "MessageSummary": {
+        "additionalProperties": false,
+        "properties": {
+          "content": {
+            "title": "Content",
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "message_id": {
+            "format": "uuid",
+            "title": "Message Id",
+            "type": "string"
+          },
+          "role": {
+            "$ref": "#/components/schemas/MessageRole"
+          },
+          "turn_id": {
+            "format": "uuid",
+            "title": "Turn Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "message_id",
+          "turn_id",
+          "role",
+          "content",
+          "created_at"
+        ],
+        "title": "MessageSummary",
+        "type": "object"
+      },
       "OfficeHealth": {
         "additionalProperties": false,
         "properties": {
@@ -2390,6 +2435,13 @@
               "$ref": "#/components/schemas/JobSummary"
             },
             "title": "Jobs",
+            "type": "array"
+          },
+          "messages": {
+            "items": {
+              "$ref": "#/components/schemas/MessageSummary"
+            },
+            "title": "Messages",
             "type": "array"
           },
           "recent_events": {
