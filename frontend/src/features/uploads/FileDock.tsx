@@ -224,6 +224,7 @@ export function FileDock({ onItemsChange }: FileDockProps) {
 
       <input
         ref={fileInputRef}
+        data-testid="file-upload-input"
         type="file"
         accept={ACCEPT}
         multiple

@@ -28,6 +28,15 @@ def test_parse_csv_document_detects_semicolon_dialect() -> None:
     assert document.column_names == ("id", "name")
 
 
+def test_parse_csv_document_accepts_spaces_after_delimiters() -> None:
+    document = parse_csv_document(
+        '"Name", "Team"\r\n"Alice", "BAL"\r\n"Bob", "SF"\r\n',
+    )
+
+    assert document.column_names == ("Name", "Team")
+    assert document.records[0].values == ("Alice", "BAL")
+
+
 def test_parse_csv_document_rejects_inconsistent_record_width() -> None:
     with pytest.raises(CsvDialectUncertainError) as error:
         parse_csv_document("id,name\n1,Alice\n2\n")

@@ -87,7 +87,12 @@ def parse_csv_document(source: str | bytes) -> CsvDocument:
         raise CsvDialectUncertainError("CSV 内容为空")
 
     dialect = _detect_dialect(decoded.text)
-    stream = io.StringIO(decoded.text, newline="")
+    normalized_text = _strip_spaces_before_quoted_fields(
+        decoded.text,
+        delimiter=dialect.delimiter,
+        quotechar=dialect.quotechar,
+    )
+    stream = io.StringIO(normalized_text, newline="")
     reader = csv.reader(
         stream,
         delimiter=dialect.delimiter,
@@ -149,6 +154,44 @@ def parse_csv_document(source: str | bytes) -> CsvDocument:
     )
 
 
+def _strip_spaces_before_quoted_fields(
+    text: str,
+    *,
+    delimiter: str,
+    quotechar: str,
+) -> str:
+    """Allow spaces after delimiters without trimming unquoted field values."""
+    output: list[str] = []
+    in_quotes = False
+    index = 0
+    while index < len(text):
+        char = text[index]
+        if char == quotechar:
+            if in_quotes and index + 1 < len(text) and text[index + 1] == quotechar:
+                output.extend((char, char))
+                index += 2
+                continue
+            in_quotes = not in_quotes
+            output.append(char)
+            index += 1
+            continue
+        if not in_quotes and char == delimiter:
+            output.append(char)
+            spaces_start = index + 1
+            next_nonspace = spaces_start
+            while next_nonspace < len(text) and text[next_nonspace] in {" ", "\t"}:
+                next_nonspace += 1
+            if next_nonspace < len(text) and text[next_nonspace] == quotechar:
+                index = next_nonspace
+            else:
+                output.extend(text[spaces_start:next_nonspace])
+                index = next_nonspace
+            continue
+        output.append(char)
+        index += 1
+    return "".join(output)
+
+
 def _detect_dialect(text: str) -> _CsvDialectSpec:
     sample = text[:65536]
     try:
@@ -192,7 +235,11 @@ def _has_header(
     if len(records) < 2:
         return True
     if all(
-        re.fullmatch(r"[a-z][a-z0-9_-]*|[\u4e00-\u9fff][\u4e00-\u9fff0-9_-]*", value)
+        re.fullmatch(
+            r"[a-z][a-z0-9_-]*|[\u4e00-\u9fff][\u4e00-\u9fff0-9_-]*",
+            value,
+            flags=re.IGNORECASE,
+        )
         for value in first_record
     ) and any(value.lower() in _HEADER_HINTS for value in first_record):
         return True
