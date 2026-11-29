@@ -4,6 +4,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 
 from app.api.errors import install_exception_handlers
+from app.api.routes.capabilities import router as capabilities_router
 from app.api.routes.contracts import install_contract_components
 from app.api.routes.delivery import router as delivery_router
 from app.api.routes.health import router as health_router
@@ -80,6 +81,7 @@ def create_app(
     application.state.office_gate = preview_gate
     install_exception_handlers(application)
     application.include_router(health_router)
+    application.include_router(capabilities_router)
     application.include_router(tasks_router)
     application.include_router(delivery_router)
     application.include_router(preview_router)
