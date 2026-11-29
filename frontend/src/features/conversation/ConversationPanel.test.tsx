@@ -6,6 +6,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -13,6 +14,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App from '../../App';
 import { queryClient } from '../../app/queryClient';
 import { useShellStore } from '../../app/shellStore';
+import { usePreviewStore } from '../preview/previewStore';
 import type {
   ExecutionEvent,
   Schemas,
@@ -190,6 +192,11 @@ function renderTask(detail: TaskDetail) {
 beforeEach(() => {
   queryClient.clear();
   useShellStore.setState({ activeView: 'conversation', taskFilter: 'all' });
+  usePreviewStore.setState({
+    view: 'result',
+    selectedArtifactId: null,
+    pageByArtifact: {},
+  });
   Object.defineProperty(window, 'matchMedia', {
     configurable: true,
     value: vi.fn().mockImplementation((query: string) => ({
@@ -224,6 +231,115 @@ describe('T23 conversation panel', () => {
     expect(screen.getByLabelText('步骤状态：已完成')).toBeTruthy();
     expect(screen.getByLabelText('步骤状态：等待前驱')).toBeTruthy();
     expect(screen.getByText('前驱完成后才会执行')).toBeTruthy();
+  });
+
+  it('keeps two modification rounds separately traceable', async () => {
+    renderTask(
+      taskDetail({
+        status: 'partial_success',
+        turns: [
+          turnSummary({
+            status: 'succeeded',
+            finished_at: createdAt,
+          }),
+          turnSummary({
+            turn_id: secondTurnId,
+            sequence: 2,
+            instruction: '继续把正文行距调整为 1.5 倍',
+            task_kinds: ['edit'],
+            status: 'warning',
+            finished_at: createdAt,
+          }),
+        ],
+      }),
+    );
+
+    expect(await screen.findByText('第 1 轮')).toBeTruthy();
+    expect(screen.getByText('第 2 轮')).toBeTruthy();
+    expect(
+      screen.getByText('请读取这份 TXT 文件的全部内容'),
+    ).toBeTruthy();
+    expect(
+      screen.getByText('继续把正文行距调整为 1.5 倍'),
+    ).toBeTruthy();
+    expect(
+      within(screen.getByLabelText('第 1 轮')).getByText('已完成'),
+    ).toBeTruthy();
+    expect(
+      within(screen.getByLabelText('第 2 轮')).getByText(
+        '已完成（有警告）',
+      ),
+    ).toBeTruthy();
+  });
+
+  it('focuses the current working copy in the result panel', async () => {
+    const artifactId = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
+    renderTask(
+      completedTaskDetail({
+        artifacts: [
+          {
+            artifact_id: artifactId,
+            job_id: readJobId,
+            kind: 'result',
+            format: 'txt',
+            sha256: 'a'.repeat(64),
+            size_bytes: 42,
+            state: 'published',
+            published_at: createdAt,
+          },
+        ],
+      }),
+    );
+
+    fireEvent.click(
+      await screen.findByRole('button', { name: /查看结果/ }),
+    );
+
+    expect(usePreviewStore.getState().selectedArtifactId).toBe(
+      artifactId,
+    );
+    expect(usePreviewStore.getState().view).toBe('result');
+  });
+
+  it('switches to a clean result view for group-only deliverables', async () => {
+    const groupId = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+    usePreviewStore.setState({
+      view: 'original',
+      selectedArtifactId: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd',
+    });
+    renderTask(
+      completedTaskDetail({
+        artifacts: [],
+        result_groups: [
+          {
+            result_group_id: groupId,
+            job_id: readJobId,
+            target_format: 'png',
+            label: '页面图片',
+            artifact_ids: [
+              'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee',
+            ],
+            state: 'published',
+          },
+        ],
+        jobs: [
+          job({
+            result_artifact_id: null,
+            result_group_id: groupId,
+            result_artifact_ids: [
+              'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee',
+            ],
+          }),
+        ],
+      }),
+    );
+
+    fireEvent.click(
+      await screen.findByRole('button', { name: /查看结果/ }),
+    );
+
+    expect(usePreviewStore.getState().selectedArtifactId).toBeNull();
+    expect(usePreviewStore.getState().view).toBe('result');
   });
 
   it('renders the assistant read answer with source locators', async () => {
