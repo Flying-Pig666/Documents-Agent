@@ -6,6 +6,7 @@ from __future__ import annotations
 import csv
 import hashlib
 import io
+import json
 import re
 import struct
 import zipfile
@@ -15,6 +16,7 @@ import pytest
 
 FIXTURE_ROOT = Path(__file__).resolve().parents[2] / "data" / "fixture"
 SAMPLES_ROOT = FIXTURE_ROOT / "samples"
+EXPECTED_ROOT = FIXTURE_ROOT / "expected"
 MANIFEST_PATH = FIXTURE_ROOT / "hash-manifest.csv"
 
 EXPECTED_FILES = {
@@ -58,14 +60,20 @@ def _sample_path(row: dict[str, str]) -> Path:
     return FIXTURE_ROOT / relative
 
 
+def _expected(file_name: str) -> dict[str, object]:
+    """读取 expected/ 下的预期结果基准，夹具与基准必须成对存在。"""
+    stem = Path(file_name).stem
+    path = EXPECTED_ROOT / f"{stem}.expected.json"
+    assert path.is_file(), f"缺少预期结果基准：{path.name}"
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
 def test_manifest_describes_the_complete_fixture_set() -> None:
     rows = _manifest_rows()
-
     assert rows
     assert set(rows[0]) == REQUIRED_COLUMNS
     assert {row["file_name"] for row in rows} == EXPECTED_FILES
     assert {path.name for path in SAMPLES_ROOT.iterdir() if path.is_file()} == EXPECTED_FILES
-
     for row in rows:
         assert all(row[column].strip() for column in REQUIRED_COLUMNS)
         assert row["file_path"] == f"samples/{row['file_name']}"
@@ -77,19 +85,29 @@ def test_manifest_describes_the_complete_fixture_set() -> None:
 def test_manifest_hashes_and_sizes_match_fixture_bytes() -> None:
     for row in _manifest_rows():
         content = _sample_path(row).read_bytes()
-
         assert len(content) == int(row["file_size"]), row["file_name"]
         assert hashlib.sha256(content).hexdigest() == row["sha256_hash"], row["file_name"]
 
 
-def test_text_fixtures_are_utf8_and_csv_is_parseable() -> None:
-    txt = (SAMPLES_ROOT / "txt-minimal-v01.txt").read_text(encoding="utf-8")
-    csv_text = (SAMPLES_ROOT / "csv-minimal-v01.csv").read_text(encoding="utf-8")
+def test_every_fixture_has_expected_snapshot() -> None:
+    for file_name in EXPECTED_FILES:
+        snapshot = _expected(file_name)
+        assert snapshot["fixture"] == file_name
+        assert snapshot["fileSize"] == (SAMPLES_ROOT / file_name).stat().st_size
+        assert isinstance(snapshot["assertions"], dict) and snapshot["assertions"]
 
-    assert "Agent" in txt
-    rows = list(csv.reader(io.StringIO(csv_text)))
-    assert rows[0] == ["id", "name", "remark"]
-    assert len(rows) == 2
+
+def test_text_fixtures_are_utf8_and_match_expected() -> None:
+    txt = (SAMPLES_ROOT / "txt-minimal-v01.txt").read_text(encoding="utf-8")
+    snapshot = _expected("txt-minimal-v01.txt")["assertions"]
+    assert txt.strip(), "txt 夹具不能为空"
+    assert snapshot["preview"] in txt, "txt 首行与预期预览不一致"
+
+    csv_text = (SAMPLES_ROOT / "csv-minimal-v01.csv").read_text(encoding="utf-8")
+    rows = list(csv.reader(io.StringIO(csv_text), skipinitialspace=True))
+    snapshot = _expected("csv-minimal-v01.csv")["assertions"]
+    assert rows[0] == snapshot["headerNames"].split("|"), "csv 表头与预期不一致"
+    assert len(rows) - 1 == snapshot["dataRows"], "csv 数据行数与预期不一致"
 
 
 @pytest.mark.parametrize(
@@ -105,7 +123,6 @@ def test_ooxml_fixtures_are_valid_zip_packages(
     required_parts: set[str],
 ) -> None:
     path = SAMPLES_ROOT / file_name
-
     assert zipfile.is_zipfile(path)
     with zipfile.ZipFile(path) as archive:
         assert archive.testzip() is None
@@ -118,16 +135,17 @@ def test_ooxml_fixtures_are_valid_zip_packages(
 
 def test_pdf_fixture_is_a_single_page_pdf() -> None:
     content = (SAMPLES_ROOT / "pdf-minimal-v01.pdf").read_bytes()
-
     assert content.startswith(b"%PDF-")
     assert content.rstrip().endswith(b"%%EOF")
-    assert len(re.findall(rb"/Type\s*/Page\b", content)) == 1
+    pages = len(re.findall(rb"/Type\s*/Page\b", content))
+    assert pages == _expected("pdf-minimal-v01.pdf")["assertions"]["pages"]
 
 
 def test_png_fixture_has_the_declared_dimensions() -> None:
     content = (SAMPLES_ROOT / "png-minimal-v01.png").read_bytes()
-
     assert content[:8] == b"\x89PNG\r\n\x1a\n"
     assert content[12:16] == b"IHDR"
     width, height, bit_depth, color_type = struct.unpack(">IIBB", content[16:26])
-    assert (width, height, bit_depth, color_type) == (200, 100, 8, 2)
+    snapshot = _expected("png-minimal-v01.png")["assertions"]
+    assert (width, height) == (snapshot["width"], snapshot["height"])
+    assert (bit_depth, color_type) == (8, 2)
