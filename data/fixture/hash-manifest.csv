@@ -1,8 +1,8 @@
 file_path,file_name,sha256_hash,file_size,format,source,scale,version,target
-samples/txt-minimal-v01.txt,txt-minimal-v01.txt,2192fb42a30403987ab9b7ae3d47e197d0fc0fb73dd4923e24dc7242480e4926,68,UTF-8 TXT(无BOM),本地手工新建,单行文本，<150字节,v01,离线：文件读取、文本分片、RAG入库、预览
-samples/csv-minimal-v01.csv,csv-minimal-v01.csv,83d39e65e443ae98dfff3619a85929e6ebffbcaa6003e2b34f45ea7a0177cb0c,54,UTF-8 CSV(逗号分隔),本地手工新建,表头+1行业务数据，<100字节,v01,离线：表格解析、字段抽取、结构化工具调用
-samples/docx-minimal-v01.docx,docx-minimal-v01.docx,d433385c4386aab7aaa1f2fd2d2b50f4ed0f1346595c443e7eccdf3716be7b29,36685,DOCX(Office OpenXML),Word本地新建，无外部图片/链接,单段落纯文本,v01,离线：docx文档解析、文本抽取、文档工具测试
-samples/xlsx-minimal-v01.xlsx,xlsx-minimal-v01.xlsx,338d10a1ab4d4b24db600fb3f8613e4e29d58f13a516bb515fb10b2f26c7fb38,4867,XLSX,Excel本地新建，无外部链接/远程图片,单个Sheet，仅A1单元格文本,v01,离线：表格解析、单元格读取、导出校验基准
-samples/pptx-minimal-v01.pptx,pptx-minimal-v01.pptx,5d5cdecd205353d7dc032d4b43ff833ea717a7290cd42354216a4f00439ccf00,28327,PPTX,PowerPoint本地新建,单幻灯片，仅文本框,v01,离线：PPT文本抽取、文档解析测试
-samples/pdf-minimal-v01.pdf,pdf-minimal-v01.pdf,7d60f02f7fa46d8c0c8fd9281f59fe97b624fdbd9c153b0431dc2cc1c53f2055,14276,PDF(纯文本，非扫描件),本地导出，内嵌中文字体,单页纯文字,v01,离线：PDF文本提取、RAG检索基准
-samples/png-minimal-v01.png,png-minimal-v01.png,d5a5125db7e9d0c670b335f48310b7f1463cdcaf895dc80eee292da8cf2113cb,3035,PNG,本地生成，无远程素材,200×100，纯色背景+文字,v01,离线：图片上传、前端预览、本地OCR测试
+samples/txt-minimal-v01.txt,txt-minimal-v01.txt,17a038015e9060d8748fa0b24ae22f7f56c5c1591f95bca91e601fbb2878c435,2859,UTF-8 TXT(无BOM),业务方真实样本文档（本地固化，已去外链）,13 行真实文本，2859 字节,v01,离线：文件读取、文本分片、RAG入库、预览
+samples/csv-minimal-v01.csv,csv-minimal-v01.csv,8ea68d68498a99f823d424d980f415502f2f0f9af9d62a046c1a385fb0f1a193,57924,UTF-8 CSV(逗号分隔，字段带引号),业务方真实样本文档（本地固化，已去外链）,1034 行×6 列，57924 字节,v01,离线：表格解析、字段抽取、结构化工具调用
+samples/docx-minimal-v01.docx,docx-minimal-v01.docx,6eaf286540876be399819e83a4a3b4db8f05c61bad8bf19d2fe16fcb71347d27,33165,DOCX(Office Open XML),业务方真实样本文档（本地固化，已去外链）,真实文档，33165 字节,v01,离线：docx文档解析、文本抽取、文档工具测试
+samples/xlsx-minimal-v01.xlsx,xlsx-minimal-v01.xlsx,3cf0f4791bec46c988b6a7a1064bf9f6e843e1d6a682fa9cc85b402495905fee,29380,XLSX,业务方真实样本文档（本地固化，已去外链）,真实文档，29380 字节,v01,离线：表格解析、单元格读取、导出校验基准
+samples/pptx-minimal-v01.pptx,pptx-minimal-v01.pptx,b721b780bbb34be50be104bdb1d20725419c682b559905bd4e9e1f5f95de66a0,895489,PPTX,业务方真实样本文档（本地固化，已去外链）,真实文档，895489 字节,v01,离线：PPT文本抽取、文档解析测试
+samples/pdf-minimal-v01.pdf,pdf-minimal-v01.pdf,6b22904a7de5b77bf40598c37e94e01771485e1b900651b58bf50af7009f8056,581407,PDF(真实排版，非扫描件),业务方真实样本文档（本地固化，已去外链）,真实文档，581407 字节,v01,离线：PDF文本提取、RAG检索基准
+samples/png-minimal-v01.png,png-minimal-v01.png,8584304e18b4a91746ce5cf4564727efe7aa751a2c023545903216c68cde802b,2069007,PNG,业务方真实样本文档（本地固化，已去外链）,1280×853 真实图片，2069007 字节,v01,离线：图片上传、前端预览、本地OCR测试

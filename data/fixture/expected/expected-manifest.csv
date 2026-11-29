@@ -1,0 +1,8 @@
+fixture_file,expected_json,file_size,file_sha256,assertions
+txt-minimal-v01.txt,txt-minimal-v01.expected.json,2859,17a038015e9060d8748fa0b24ae22f7f56c5c1591f95bca91e601fbb2878c435,lines=13; textLength=2859; textSha256=17a038015e9060d8748fa0b24ae22f7f56c5c1591f95bca91e601fbb2878c435; preview=Aeque enim contingit omnibus fidibus, ut
+csv-minimal-v01.csv,csv-minimal-v01.expected.json,57924,8ea68d68498a99f823d424d980f415502f2f0f9af9d62a046c1a385fb0f1a193,dataRows=1034; columns=6; headerNames=Name|Team|Position|Height(inches)|Weight(lbs)|Age; firstRowHash=49c77371aa48150140008d394b711feb061107b0bd5afa8b1cc639758e58f34f
+docx-minimal-v01.docx,docx-minimal-v01.expected.json,33165,6eaf286540876be399819e83a4a3b4db8f05c61bad8bf19d2fe16fcb71347d27,paragraphs=84; textLength=2534; textSha256=282bfd5eccdeed9dd86727a0e2f4c8a15450cc113d417ec0a9e8fb3519140947; preview=Sample DocumentThis document was created
+xlsx-minimal-v01.xlsx,xlsx-minimal-v01.expected.json,29380,3cf0f4791bec46c988b6a7a1064bf9f6e843e1d6a682fa9cc85b402495905fee,sheets=1; sheetNames=Sheet1; dimension=A1:E391; cellCount=1955; sharedStrings=138
+pptx-minimal-v01.pptx,pptx-minimal-v01.expected.json,895489,b721b780bbb34be50be104bdb1d20725419c682b559905bd4e9e1f5f95de66a0,slides=2; textLength=70; textSha256=59d4176d92dedd96783017da59e792f475c04c15ea4934a47e327f1fe2e10441; preview=Example Slide With ImageCreated by: Samp
+pdf-minimal-v01.pdf,pdf-minimal-v01.expected.json,581407,6b22904a7de5b77bf40598c37e94e01771485e1b900651b58bf50af7009f8056,pages=1; hasTextOperators=True; isEncrypted=False; hasImages=True
+png-minimal-v01.png,png-minimal-v01.expected.json,2069007,8584304e18b4a91746ce5cf4564727efe7aa751a2c023545903216c68cde802b,width=1280; height=853; pixelFormat=Format24bppRgb

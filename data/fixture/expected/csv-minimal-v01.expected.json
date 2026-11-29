@@ -1,0 +1,13 @@
+{
+  "fixture": "csv-minimal-v01.csv",
+  "format": "csv",
+  "fileSize": 57924,
+  "fileSha256": "8ea68d68498a99f823d424d980f415502f2f0f9af9d62a046c1a385fb0f1a193",
+  "generatedAt": "2026-11-29 13:47:28",
+  "assertions": {
+    "dataRows": 1034,
+    "columns": 6,
+    "headerNames": "Name|Team|Position|Height(inches)|Weight(lbs)|Age",
+    "firstRowHash": "49c77371aa48150140008d394b711feb061107b0bd5afa8b1cc639758e58f34f"
+  }
+}
