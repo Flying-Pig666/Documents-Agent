@@ -1053,10 +1053,10 @@
 /* ============================================================
  * 5. 新建任务：一句欢迎语 + 一张安静的拖放纸卡
  * ============================================================ */
+/* 欢迎区内容超出时从顶部滚动，不能向上裁切；内容不足时仍自动居中 */
 .panel-content:has(> .center-welcome) {
   display: flex;
-  align-items: center;
-  justify-content: center;
+  flex-direction: column;
 }
 
 .center-welcome {
@@ -1065,6 +1065,7 @@
   align-items: center;
   width: 100%;
   max-width: 520px;
+  margin: auto;
   padding: 24px 0 36px;
   text-align: center;
 }
@@ -1163,4 +1164,35 @@
   font-size: 12px;
   line-height: 1.8;
   color: var(--color-text-muted);
+}
+
+/* 960-1279px：结果抽屉覆盖中栏底部。欢迎区内容压缩并从顶部排列，
+ * 底部预留抽屉高度，保证上传坞在默认滚动位置即可在抽屉上沿之上看到。
+ * 必须置于欢迎区基础规则之后，否则同特异性的基础规则会覆盖这些值。 */
+@media (max-width: 1279px) {
+  .panel-content:has(> .center-welcome) {
+    padding-top: 12px;
+    padding-bottom: calc(62vh + 24px);
+  }
+  .center-welcome {
+    margin: 0 auto;
+    padding-top: 0;
+    padding-bottom: 0;
+  }
+  .center-welcome__statement {
+    font-size: 22px;
+    line-height: 1.35;
+  }
+  .center-welcome__lead {
+    max-width: none;
+    margin: 6px 0 10px;
+    font-size: 12px;
+    line-height: 1.7;
+  }
+  .center-welcome__foot {
+    display: none;
+  }
+  .center-welcome .ant-upload-drag-container {
+    padding: 10px 22px;
+  }
 }
