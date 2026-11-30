@@ -89,8 +89,9 @@ describe('响应式断点（Design.md §12.7）', () => {
   });
 
   it('960-1279px 欢迎区覆盖规则必须位于基础规则之后，否则同特异性规则会覆盖它', () => {
-    const baseStatement = paperCss.indexOf('.center-welcome__statement {');
-    const compactMedia = paperCss.indexOf('@media (max-width: 1279px) {\n  .panel-content:has(> .center-welcome)');
+    // 行尾可能是 CRLF 或 LF，因此用正则而不是精确子串定位
+    const baseStatement = paperCss.search(/\.center-welcome__statement\s*\{/);
+    const compactMedia = paperCss.search(/@media\s*\(max-width:\s*1279px\)\s*\{\s*\.panel-content:has\(>\s*\.center-welcome\)/);
     expect(baseStatement).toBeGreaterThan(-1);
     expect(compactMedia).toBeGreaterThan(baseStatement);
   });
