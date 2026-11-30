@@ -54,6 +54,7 @@ function renderView(overrides: Partial<ResultsPanelViewProps> = {}) {
     view: 'result',
     onViewChange: vi.fn(),
     onFocusArtifact: vi.fn(),
+    onPreviewOriginal: vi.fn(),
     onRefresh: vi.fn(),
     loadManifest: manifestLoader,
     ...overrides,
@@ -197,12 +198,15 @@ describe('结果区（T68：结果、血缘、警告与下载入口）', () => {
     expect(model.aggregate['succeeded']).toBe(2);
   });
 
-  it('原稿视图列出原件，并明确原稿预览的契约边界', async () => {
-    renderView({ view: 'original' });
-    expect(await screen.findByLabelText('原稿查看')).toBeTruthy();
-    expect(screen.getByText('季度报告.docx')).toBeTruthy();
-    expect(screen.getByText(/原稿预览需要服务端提供原件预览清单/)).toBeTruthy();
-    expect(screen.queryByTestId('preview-panel')).toBeNull();
+  it('原稿视图可请求并展示原件预览', async () => {
+    const model = buildTaskResultModel(makeGenerateThenConvertDetail());
+    const original = model.originals[0];
+    const { props } = renderView({ view: 'original', model });
+    const pane = await screen.findByLabelText('原稿查看');
+    expect(within(pane).getByText('季度报告.docx')).toBeTruthy();
+    within(pane).getByRole('button', { name: /预览/ }).click();
+    expect(props.onPreviewOriginal).toHaveBeenCalledWith(original.nodeId);
+    expect(await screen.findByTestId('preview-panel')).toBeTruthy();
   });
 
   it('非法任务标识不发请求，也不渲染任何下载入口', () => {

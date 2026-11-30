@@ -130,3 +130,77 @@ def get_preview_page(
         )
     response.headers.update(_CACHE_HEADERS)
     return result
+
+
+@router.get(
+    "/tasks/{task_id}/uploads/{upload_id}/preview",
+    response_model=PreviewManifest,
+)
+def get_original_preview(
+    task_id: UUID,
+    upload_id: UUID,
+    request: Request,
+    response: Response,
+    session: Annotated[Session, Depends(get_session)],
+) -> PreviewManifest:
+    try:
+        manifest = _service(request, session).original_manifest(
+            task_id=task_id,
+            upload_id=upload_id,
+        )
+    except Exception as exc:
+        _raise_preview_error(exc)
+    response.headers.update(_CACHE_HEADERS)
+    response.headers["ETag"] = f'"{manifest.content_sha256}"'
+    return manifest
+
+
+@router.get(
+    "/tasks/{task_id}/uploads/{upload_id}/preview/pages/{page}",
+    response_model=PreviewTablePage,
+    responses={
+        200: {
+            "description": "Original preview table page JSON or image bytes.",
+            "content": {
+                "image/png": {
+                    "schema": {"type": "string", "format": "binary"},
+                },
+                "image/jpeg": {
+                    "schema": {"type": "string", "format": "binary"},
+                },
+                "image/webp": {
+                    "schema": {"type": "string", "format": "binary"},
+                },
+            },
+        },
+    },
+)
+def get_original_preview_page(
+    task_id: UUID,
+    upload_id: UUID,
+    page: Annotated[int, Path(ge=1)],
+    request: Request,
+    response: Response,
+    session: Annotated[Session, Depends(get_session)],
+    sheet: Annotated[str | None, Query(max_length=255)] = None,
+) -> PreviewTablePage | Response:
+    try:
+        result = _service(request, session).original_page(
+            task_id=task_id,
+            upload_id=upload_id,
+            page=page,
+            sheet=sheet,
+        )
+    except Exception as exc:
+        _raise_preview_error(exc)
+    if isinstance(result, PreviewPageContent):
+        return Response(
+            content=result.content,
+            media_type=result.media_type,
+            headers={
+                **_CACHE_HEADERS,
+                "ETag": f'"{result.sha256}"',
+            },
+        )
+    response.headers.update(_CACHE_HEADERS)
+    return result

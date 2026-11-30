@@ -1,0 +1,22 @@
+{
+    "fixture":  "xlsx-broken-v01.xlsx",
+    "format":  "xlsx",
+    "classification":  "risk",
+    "expectedOutcome":  "INVALID_OOXML",
+    "fileSize":  35,
+    "fileSha256":  "edb5913f9a6907282da94d211a45c683cd295fa737e114e006f3e0d6b283a83c",
+    "locatorSchemaVersion":  1,
+    "assertions":  {
+                       "riskCode":  "INVALID_OOXML"
+                   },
+    "locators":  [
+                     {
+                         "kind":  "byte_range",
+                         "locator":  {
+                                         "start":  0,
+                                         "end":  4
+                                     },
+                         "reason":  "INVALID_OOXML"
+                     }
+                 ]
+}

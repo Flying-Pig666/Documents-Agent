@@ -1,5 +1,5 @@
 import { Button, Empty, Spin, Tag } from 'antd';
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import type { ReactNode } from 'react';
 
 import type { SupportedFormat } from '../../lib/api/types';
@@ -12,6 +12,11 @@ import { PreviewUnavailable } from './PreviewUnavailable';
 import { TablePreview } from './TablePreview';
 import { TextPreview } from './TextPreview';
 import { usePreviewPage, usePreviewStore } from './previewStore';
+import {
+  loadOriginalPreviewManifest,
+  loadOriginalPreviewTablePage,
+  originalPreviewPageImageUrl,
+} from './previewApi';
 import {
   usePreviewManifest,
   usePreviewTablePage,
@@ -35,6 +40,8 @@ export interface PreviewPanelProps {
   taskId?: string | null;
   /** 后端签发的产物 UUID；null 表示还没有可预览的内容 */
   artifactId: string | null;
+  /** 任务内原稿 upload UUID；存在时优先使用原稿预览端点 */
+  originalUploadId?: string | null;
   format?: SupportedFormat | null;
   label?: string;
   /** 预览不可用时的替代下载入口（由结果区传入，前端不自行拼路径） */
@@ -53,6 +60,7 @@ export interface PreviewPanelProps {
 export function PreviewPanel({
   taskId = null,
   artifactId,
+  originalUploadId = null,
   format = null,
   label,
   download = null,
@@ -60,13 +68,34 @@ export function PreviewPanel({
   loadTablePage,
 }: PreviewPanelProps) {
   const setPage = usePreviewStore((state) => state.setPage);
-  const page = usePreviewPage(artifactId);
+  const previewId = originalUploadId ?? artifactId;
+  const page = usePreviewPage(previewId);
   const [sheet, setSheet] = useState<string | null>(null);
 
-  const validId = artifactId !== null && isUuid(artifactId);
+  const validId = previewId !== null && isUuid(previewId);
+  const originalManifestLoader = useMemo(
+    () =>
+      originalUploadId !== null && taskId !== null
+        ? (id: string) => loadOriginalPreviewManifest(taskId, id)
+        : null,
+    [originalUploadId, taskId],
+  );
+  const originalTableLoader = useMemo(
+    () =>
+      originalUploadId !== null && taskId !== null
+        ? (id: string, nextPage: number, nextSheet: string | null) =>
+            loadOriginalPreviewTablePage(
+              taskId,
+              id,
+              nextPage,
+              nextSheet,
+            )
+        : null,
+    [originalUploadId, taskId],
+  );
   const { manifest, isLoading, failure, refresh, isFetching } = usePreviewManifest(
-    validId ? artifactId : null,
-    loadManifest,
+    validId ? previewId : null,
+    loadManifest ?? originalManifestLoader ?? undefined,
     taskId,
   );
 
@@ -79,11 +108,11 @@ export function PreviewPanel({
     isLoading: tableLoading,
     failure: tableFailure,
   } = usePreviewTablePage(
-    artifactId,
+    previewId,
     page,
     sheet,
     family === 'table' && manifest !== null && !useManifestFirstPage,
-    loadTablePage,
+    loadTablePage ?? originalTableLoader ?? undefined,
     taskId,
   );
 
@@ -106,7 +135,7 @@ export function PreviewPanel({
 
   let body: ReactNode;
 
-  if (artifactId === null) {
+  if (previewId === null) {
     body = (
       <Empty
         image={Empty.PRESENTED_IMAGE_SIMPLE}
@@ -171,9 +200,9 @@ export function PreviewPanel({
           activeSheet={sheet ?? table.sheetName}
           onSheetChange={(next) => {
             setSheet(next);
-            setPage(artifactId, 1, null);
+            setPage(previewId, 1, null);
           }}
-          onPageChange={(next) => setPage(artifactId, next, null)}
+          onPageChange={(next) => setPage(previewId, next, null)}
           pageCount={manifest.pageCount}
         />
       );
@@ -239,11 +268,17 @@ export function PreviewPanel({
     body = (
       <>
         <PageViewer
-          artifactId={artifactId}
+          artifactId={previewId}
           pageCount={manifest.pageCount}
           pages={manifest.pages}
           page={page}
-          onPageChange={(next) => setPage(artifactId, next, manifest.pageCount)}
+          onPageChange={(next) => setPage(previewId, next, manifest.pageCount)}
+          imageUrl={
+            originalUploadId !== null && taskId !== null
+              ? (id, current) =>
+                  originalPreviewPageImageUrl(taskId, id, current)
+              : undefined
+          }
           label={label}
           download={download}
         />

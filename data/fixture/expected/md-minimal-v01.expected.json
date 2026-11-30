@@ -1,0 +1,29 @@
+{
+    "fixture":  "md-minimal-v01.md",
+    "format":  "md",
+    "classification":  "normal",
+    "expectedOutcome":  "PARSED",
+    "fileSize":  217,
+    "fileSha256":  "b0a141fad2fba954a7539b8c965f84aed5576fdbe811f677308712f98dba3e15",
+    "locatorSchemaVersion":  1,
+    "assertions":  {
+                       "lines":  11,
+                       "textLength":  216,
+                       "textSha256":  "414639f66e3c84b9b6053f3b3ed5271098689a8aa1bf6be72ecf5cd451ed6944",
+                       "preview":  "# Fixture Markdown"
+                   },
+    "locators":  [
+                     {
+                         "kind":  "heading",
+                         "text":  "Fixture Markdown",
+                         "heading_path":  [
+                                              "Fixture Markdown"
+                                          ],
+                         "locator":  {
+                                         "block_index":  0,
+                                         "source_start_line":  1,
+                                         "source_end_line":  1
+                                     }
+                     }
+                 ]
+}

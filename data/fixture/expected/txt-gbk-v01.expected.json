@@ -1,0 +1,22 @@
+{
+    "fixture":  "txt-gbk-v01.txt",
+    "format":  "txt",
+    "classification":  "risk",
+    "expectedOutcome":  "UNSUPPORTED_ENCODING",
+    "fileSize":  13,
+    "fileSha256":  "f2d2fa1bfaafd9bb9745e9443cafb97d4b4edb0f1f78e14b9307c422e2780f18",
+    "locatorSchemaVersion":  1,
+    "assertions":  {
+                       "riskCode":  "UNSUPPORTED_ENCODING"
+                   },
+    "locators":  [
+                     {
+                         "kind":  "byte_range",
+                         "locator":  {
+                                         "start":  0,
+                                         "end":  13
+                                     },
+                         "reason":  "UNSUPPORTED_ENCODING"
+                     }
+                 ]
+}

@@ -1,0 +1,22 @@
+{
+    "fixture":  "pdf-broken-v01.pdf",
+    "format":  "pdf",
+    "classification":  "risk",
+    "expectedOutcome":  "INVALID_PDF",
+    "fileSize":  34,
+    "fileSha256":  "ee63b384d67a7ff7e190d88e9e23bd1c0d4f886b186184e0f5d2207d0f3cf454",
+    "locatorSchemaVersion":  1,
+    "assertions":  {
+                       "riskCode":  "INVALID_PDF"
+                   },
+    "locators":  [
+                     {
+                         "kind":  "byte_range",
+                         "locator":  {
+                                         "start":  0,
+                                         "end":  5
+                                     },
+                         "reason":  "INVALID_PDF"
+                     }
+                 ]
+}

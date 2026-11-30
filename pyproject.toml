@@ -40,7 +40,7 @@ packages = ["backend/app"]
 package = false
 
 [tool.pytest.ini_options]
-testpaths = ["backend/tests"]
+testpaths = ["backend/tests", "tests/e2e"]
 pythonpath = ["."]
 
 [tool.ruff]
@@ -51,7 +51,7 @@ line-length = 100
 select = ["E", "F", "I", "UP", "B", "SIM"]
 
 [tool.pyright]
-include = ["app", "backend/app", "backend/tests", "scripts"]
+include = ["app", "backend/app", "backend/tests", "tests/e2e", "scripts"]
 extraPaths = ["backend"]
 pythonVersion = "3.11"
 typeCheckingMode = "strict"

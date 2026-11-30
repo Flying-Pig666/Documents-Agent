@@ -1,0 +1,337 @@
+{
+  "schemaVersion": 1,
+  "fixtures": {
+    "txt-minimal-v01.txt": [
+      {
+        "kind": "line",
+        "locator": {
+          "line": 1,
+          "char_start": 0,
+          "char_end": 28
+        },
+        "preview": "Agent最小文本样例"
+      }
+    ],
+    "txt-minimal-v02.txt": [
+      {
+        "kind": "line",
+        "locator": {
+          "line": 1,
+          "char_start": 0,
+          "char_end": 58
+        },
+        "preview": "Aeque enim contingit omnibus fidibus, ut"
+      }
+    ],
+    "csv-minimal-v01.csv": [
+      {
+        "kind": "header",
+        "value": "id",
+        "locator": {
+          "line": 1,
+          "column_index": 1,
+          "char_start": 0,
+          "char_end": 2
+        }
+      },
+      {
+        "kind": "record",
+        "value": "1",
+        "locator": {
+          "record_index": 1,
+          "line": 2,
+          "column_index": 1,
+          "char_start": 15,
+          "char_end": 16
+        }
+      }
+    ],
+    "csv-minimal-v02.csv": [
+      {
+        "kind": "header",
+        "value": "Name",
+        "locator": {
+          "line": 1,
+          "column_index": 1,
+          "char_start": 1,
+          "char_end": 5
+        }
+      },
+      {
+        "kind": "record",
+        "value": "Adam Donachie",
+        "locator": {
+          "record_index": 1,
+          "line": 2,
+          "column_index": 1,
+          "char_start": 68,
+          "char_end": 81
+        }
+      }
+    ],
+    "docx-minimal-v01.docx": [
+      {
+        "kind": "paragraph",
+        "locator": {
+          "part": "body",
+          "paragraph_index": 0
+        },
+        "xml_path": "/w:document/w:body/w:p[1]"
+      }
+    ],
+    "docx-minimal-v02.docx": [
+      {
+        "kind": "paragraph",
+        "locator": {
+          "part": "body",
+          "paragraph_index": 0
+        },
+        "xml_path": "/w:document/w:body/w:p[1]"
+      },
+      {
+        "kind": "table",
+        "locator": {
+          "part": "body",
+          "table_index": 0
+        }
+      }
+    ],
+    "xlsx-minimal-v01.xlsx": [
+      {
+        "kind": "cell",
+        "locator": {
+          "sheet": "Sheet1",
+          "cell": "A1",
+          "row": 1,
+          "column": 1
+        }
+      },
+      {
+        "kind": "range",
+        "locator": {
+          "sheet": "Sheet1",
+          "range": "A1:A1"
+        }
+      }
+    ],
+    "xlsx-minimal-v02.xlsx": [
+      {
+        "kind": "cell",
+        "locator": {
+          "sheet": "Sheet1",
+          "cell": "A1",
+          "row": 1,
+          "column": 1
+        }
+      },
+      {
+        "kind": "range",
+        "locator": {
+          "sheet": "Sheet1",
+          "range": "A1:E391"
+        }
+      }
+    ],
+    "pptx-minimal-v01.pptx": [
+      {
+        "kind": "slide",
+        "locator": {
+          "slide_index": 0,
+          "slide_number": 1,
+          "slide_id": 256
+        }
+      },
+      {
+        "kind": "shape",
+        "locator": {
+          "slide_index": 0,
+          "slide_number": 1,
+          "slide_id": 256,
+          "shape_id": 2
+        }
+      },
+      {
+        "kind": "notes",
+        "locator": {
+          "slide_number": 1
+        },
+        "text_length": 0
+      }
+    ],
+    "pptx-minimal-v02.pptx": [
+      {
+        "kind": "slide",
+        "locator": {
+          "slide_index": 0,
+          "slide_number": 1,
+          "slide_id": 256
+        }
+      },
+      {
+        "kind": "shape",
+        "locator": {
+          "slide_index": 0,
+          "slide_number": 1,
+          "slide_id": 256,
+          "shape_id": 41
+        }
+      },
+      {
+        "kind": "notes",
+        "locator": {
+          "slide_number": 1
+        },
+        "text_length": 0
+      }
+    ],
+    "pdf-minimal-v01.pdf": [
+      {
+        "kind": "text_span",
+        "locator": {
+          "page_number": 1,
+          "page_index": 0,
+          "bbox": [
+            72.0,
+            62.98,
+            303.0,
+            84.98
+          ],
+          "reading_order": 0
+        }
+      }
+    ],
+    "pdf-minimal-v02.pdf": [
+      {
+        "kind": "text_span",
+        "locator": {
+          "page_number": 1,
+          "page_index": 0,
+          "bbox": [
+            44.93,
+            34.19,
+            567.07,
+            54.85
+          ],
+          "reading_order": 0
+        }
+      }
+    ],
+    "png-minimal-v02.png": [
+      {
+        "kind": "image_region",
+        "locator": {
+          "x": 0,
+          "y": 0,
+          "width": 1280,
+          "height": 853
+        }
+      }
+    ],
+    "md-minimal-v01.md": [
+      {
+        "kind": "heading",
+        "text": "Fixture Markdown",
+        "heading_path": [
+          "Fixture Markdown"
+        ],
+        "locator": {
+          "block_index": 0,
+          "source_start_line": 1,
+          "source_end_line": 1
+        }
+      }
+    ],
+    "txt-gbk-v01.txt": [
+      {
+        "kind": "byte_range",
+        "locator": {
+          "start": 0,
+          "end": 13
+        },
+        "reason": "UNSUPPORTED_ENCODING"
+      }
+    ],
+    "csv-broken-v01.csv": [
+      {
+        "kind": "record",
+        "locator": {
+          "line": 2,
+          "char_start": 10,
+          "char_end": 22
+        },
+        "reason": "MALFORMED_CSV"
+      }
+    ],
+    "docx-broken-v01.docx": [
+      {
+        "kind": "byte_range",
+        "locator": {
+          "start": 0,
+          "end": 4
+        },
+        "reason": "INVALID_OOXML"
+      }
+    ],
+    "xlsx-broken-v01.xlsx": [
+      {
+        "kind": "byte_range",
+        "locator": {
+          "start": 0,
+          "end": 4
+        },
+        "reason": "INVALID_OOXML"
+      }
+    ],
+    "pptx-broken-v01.pptx": [
+      {
+        "kind": "byte_range",
+        "locator": {
+          "start": 0,
+          "end": 4
+        },
+        "reason": "INVALID_OOXML"
+      }
+    ],
+    "pdf-broken-v01.pdf": [
+      {
+        "kind": "byte_range",
+        "locator": {
+          "start": 0,
+          "end": 5
+        },
+        "reason": "INVALID_PDF"
+      }
+    ],
+    "png-broken-v01.png": [
+      {
+        "kind": "byte_range",
+        "locator": {
+          "start": 0,
+          "end": 8
+        },
+        "reason": "INVALID_PNG"
+      }
+    ],
+    "png-minimal-v01.png": [
+      {
+        "kind": "image_region",
+        "locator": {
+          "x": 0,
+          "y": 0,
+          "width": 200,
+          "height": 100
+        }
+      }
+    ],
+    "md-gbk-v01.md": [
+      {
+        "kind": "byte_range",
+        "locator": {
+          "start": 0,
+          "end": 11
+        },
+        "reason": "UNSUPPORTED_ENCODING"
+      }
+    ]
+  }
+}

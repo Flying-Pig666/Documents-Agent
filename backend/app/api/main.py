@@ -1,3 +1,4 @@
+import asyncio
 from collections.abc import Callable
 from contextlib import asynccontextmanager
 
@@ -14,6 +15,7 @@ from app.api.routes.tasks import router as tasks_router
 from app.api.routes.uploads import router as uploads_router
 from app.api.schemas.common import OfficeHealth
 from app.application.preview import OfficePreviewRenderer
+from app.infrastructure.clock import SystemClock
 from app.infrastructure.db.engine import create_engine_for_path
 from app.infrastructure.db.migrations import check_database_migrations
 from app.infrastructure.db.session import create_session_factory
@@ -22,6 +24,7 @@ from app.infrastructure.observability import configure_logging
 from app.infrastructure.office.gate import OfficeComGate
 from app.infrastructure.office.status import detect_office_status
 from app.settings import AppSettings
+from app.worker.startup import StartupCoordinator
 
 
 def _default_office_probe() -> OfficeHealth:
@@ -43,6 +46,11 @@ def create_app(
         session_factory,
         poll_interval_seconds=0.25,
     )
+    startup_coordinator = StartupCoordinator(
+        session_factory,
+        resolved_settings,
+        SystemClock(),
+    )
     probe = office_probe or _default_office_probe
     preview_gate = office_gate or OfficeComGate(
         timeout_seconds=resolved_settings.office_render_timeout_seconds,
@@ -51,6 +59,9 @@ def create_app(
     @asynccontextmanager
     async def lifespan(application: FastAPI):
         check_database_migrations(engine)
+        application.state.startup_report = await asyncio.to_thread(
+            startup_coordinator.run
+        )
         application.state.migration_status = "ok"
         application.state.config_status = "ok"
         await event_broker.start()

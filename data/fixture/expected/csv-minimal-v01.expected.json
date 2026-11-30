@@ -1,0 +1,38 @@
+{
+    "fixture":  "csv-minimal-v01.csv",
+    "format":  "csv",
+    "classification":  "normal",
+    "expectedOutcome":  "PARSED",
+    "fileSize":  54,
+    "fileSha256":  "83d39e65e443ae98dfff3619a85929e6ebffbcaa6003e2b34f45ea7a0177cb0c",
+    "locatorSchemaVersion":  1,
+    "assertions":  {
+                       "dataRows":  1,
+                       "columns":  3,
+                       "headerNames":  "id|name|remark",
+                       "firstRowHash":  "5843ff313829225e29bc6e13d7af8919da7c2e59035283286f14215b07330420"
+                   },
+    "locators":  [
+                     {
+                         "kind":  "header",
+                         "value":  "id",
+                         "locator":  {
+                                         "line":  1,
+                                         "column_index":  1,
+                                         "char_start":  0,
+                                         "char_end":  2
+                                     }
+                     },
+                     {
+                         "kind":  "record",
+                         "value":  "1",
+                         "locator":  {
+                                         "record_index":  1,
+                                         "line":  2,
+                                         "column_index":  1,
+                                         "char_start":  15,
+                                         "char_end":  16
+                                     }
+                     }
+                 ]
+}

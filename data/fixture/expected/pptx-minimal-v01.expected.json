@@ -1,0 +1,41 @@
+{
+    "fixture":  "pptx-minimal-v01.pptx",
+    "format":  "pptx",
+    "classification":  "normal",
+    "expectedOutcome":  "PARSED",
+    "fileSize":  28327,
+    "fileSha256":  "5d5cdecd205353d7dc032d4b43ff833ea717a7290cd42354216a4f00439ccf00",
+    "locatorSchemaVersion":  1,
+    "assertions":  {
+                       "slides":  1,
+                       "textLength":  15,
+                       "textSha256":  "58e580757d25c51311e365d30a721b9d18e302db92b986d0ba757f1e3a394084",
+                       "preview":  "Agent PPT解析最小样例"
+                   },
+    "locators":  [
+                     {
+                         "kind":  "slide",
+                         "locator":  {
+                                         "slide_index":  0,
+                                         "slide_number":  1,
+                                         "slide_id":  256
+                                     }
+                     },
+                     {
+                         "kind":  "shape",
+                         "locator":  {
+                                         "slide_index":  0,
+                                         "slide_number":  1,
+                                         "slide_id":  256,
+                                         "shape_id":  2
+                                     }
+                     },
+                     {
+                         "kind":  "notes",
+                         "locator":  {
+                                         "slide_number":  1
+                                     },
+                         "text_length":  0
+                     }
+                 ]
+}

@@ -3,7 +3,9 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
+from typing import Any
 
 import pymupdf
 import pytest
@@ -11,7 +13,12 @@ import pytest
 from backend.app.office.pdf_tools import pdf_extract_text, pdf_render_page
 
 ROOT = Path(__file__).resolve().parents[2]
-FIXTURE_PDF = ROOT / "data" / "fixture" / "samples" / "pdf-minimal-v01.pdf"
+FIXTURE_PDF = ROOT / "data" / "fixture" / "samples" / "pdf-minimal-v02.pdf"
+EXPECTED_PDF = ROOT / "data" / "fixture" / "expected" / "pdf-minimal-v02.expected.json"
+
+
+def _expected_pdf() -> dict[str, Any]:
+    return json.loads(EXPECTED_PDF.read_text(encoding="utf-8"))
 
 
 def _make_minimal_pdf(path: Path) -> None:
@@ -51,9 +58,15 @@ def test_extract_text_missing_file(tmp_path: Path) -> None:
 
 def test_extract_text_uses_shared_fixture() -> None:
     result = pdf_extract_text(str(FIXTURE_PDF))
+    expected = _expected_pdf()
+    assertions = expected["assertions"]
 
     assert result["code"] == 0, result["msg"]
-    assert result["data"]["total_pages"] == 1
+    data = result["data"]
+    assert data["file_hash"] == expected["fileSha256"]
+    assert data["total_pages"] == assertions["pages"]
+    if assertions["hasTextOperators"]:
+        assert any(block["text"] for page in data["pages"] for block in page["blocks"])
 
 
 def test_render_page_writes_new_png(pdf_path: Path, tmp_path: Path) -> None:
