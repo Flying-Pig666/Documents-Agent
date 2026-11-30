@@ -13,6 +13,7 @@ import {
 // 这里要断言的是"文件里真实写了什么"，不能被构建管线抹平。
 const tokensCss = readFileSync(new URL('./tokens.css', import.meta.url), 'utf8');
 const shellCss = readFileSync(new URL('./shell.css', import.meta.url), 'utf8');
+const paperCss = readFileSync(new URL('./paper.css', import.meta.url), 'utf8');
 
 function declaredVariables(css: string): Record<string, string> {
   const result: Record<string, string> = {};
@@ -74,6 +75,26 @@ describe('视觉令牌（Design.md §12.3）', () => {
 });
 
 describe('响应式断点（Design.md §12.7）', () => {
+  it('新建任务欢迎区内容超出时从顶部滚动，不得居中裁切', () => {
+    const welcomeRule = /\.panel-content:has\(>\s*\.center-welcome\)\s*\{([^}]*)\}/.exec(paperCss);
+    expect(welcomeRule).not.toBeNull();
+    expect(welcomeRule?.[1]).not.toMatch(/align-items\s*:\s*center/);
+    expect(welcomeRule?.[1]).not.toMatch(/justify-content\s*:\s*center/);
+  });
+
+  it('960-1279px 结果抽屉覆盖中栏底部时，欢迎区底部预留抽屉高度', () => {
+    const mediaBlock = /@media \(max-width: 1279px\)\s*\{\s*\.panel-content:has\(>\s*\.center-welcome\)\s*\{([^}]*)\}/.exec(paperCss);
+    expect(mediaBlock).not.toBeNull();
+    expect(mediaBlock?.[1]).toMatch(/padding-bottom\s*:\s*calc\(\s*62vh/);
+  });
+
+  it('960-1279px 欢迎区覆盖规则必须位于基础规则之后，否则同特异性规则会覆盖它', () => {
+    const baseStatement = paperCss.indexOf('.center-welcome__statement {');
+    const compactMedia = paperCss.indexOf('@media (max-width: 1279px) {\n  .panel-content:has(> .center-welcome)');
+    expect(baseStatement).toBeGreaterThan(-1);
+    expect(compactMedia).toBeGreaterThan(baseStatement);
+  });
+
   it('断点值与设计文档一致', () => {
     expect(RESPONSIVE_BREAKPOINTS).toEqual({
       wide: 1440,
